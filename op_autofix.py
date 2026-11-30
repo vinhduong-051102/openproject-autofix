@@ -349,12 +349,26 @@ def inbox(cfg, line):
             f.write("- [ ] %s %s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M"), line))
 
 
+# Từ đứng ngay trước mã commit khiến mã là một phần của câu ("từ master ≥ 0d78bec2", "hiện b03e2adc") —
+# xoá đi thì câu cụt ("≥, hiện"), nên giữ lại (rút gọn 8 ký tự). Mã commit kiểu chú thích vẫn bị bỏ.
+_HASH_KEEP_BEFORE = re.compile(r"(?:[≥≤<>=]=?|>=|<=|\b(?:commit|bản|hiện|hiện tại|từ|tới|đến|là|sau|trước|tại|"
+                               r"from|at|since|after|before|until))\s*$", re.I)
+
+
+def _commit_hash(m):
+    """re.sub callback của for_tester: giữ mã commit khi nó là thành phần của câu, bỏ khi chỉ là chú thích."""
+    before = m.string[max(0, m.start() - 20):m.start()]
+    if _HASH_KEEP_BEFORE.search(before):
+        return "`%s`" % m.group(0).strip("`")[:8]
+    return ""
+
+
 def for_tester(text):
     """Bỏ chi tiết dành cho dev khỏi nội dung đăng lên ticket: link / đường dẫn file, tên class đầy đủ, hash commit."""
     text = re.sub(r"\[([^\]]*)\]\((?:file://)?/[^)]*\)", r"\1", text)
     text = re.sub(r"`?(?:[\w.-]+/)*[\w-]+\.(?:java|tsx?|jsx?|py|xml|ya?ml|css|scss)\b(?::[\d-]+|#L[\d-]+)?`?", "", text)
     text = re.sub(r"`?\b(?:com|org|net)\.[a-z]\w*(?:\.[a-z]\w*)+\.([A-Z]\w+)`?", r"`\1`", text)
-    text = re.sub(r"`?\b[0-9a-f]{7,40}\b`?(?=[\s,.)]|$)", "", text)
+    text = re.sub(r"`?\b[0-9a-f]{7,40}\b`?(?=[\s,.)]|$)", _commit_hash, text)
     text = re.sub(r"\((?:dev-ss|develop-ss)[\w-]*\)", "", text)
     text = re.sub(r"\(\s*[,;]?\s*\)", "", text)  # ngoặc rỗng còn lại sau khi bỏ tên file / hash
     text = re.sub(r"[ \t]+([,.)])", r"\1", text)
