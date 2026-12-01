@@ -107,7 +107,7 @@ AUTOFIX_DEFAULTS = {
     # từ chối quyền) → CHƯA push, giữ commit trong worktree, chờ "Test lại" (--review chạy lại Gemini rồi push nếu qua).
     "gemini_enabled": True,
     "gemini_cmd": "~/.local/bin/agy",
-    "gemini_model": "gemini-3.8-flash-high",
+    "gemini_model": "gemini-4-hydrogen-high",
     "gemini_timeout": 900,
     "gemini_block_on_fail": True,
     # Gemini kết luận thế này → Claude xem lại từng ý, tự quyết sửa thêm / giữ nguyên / cần người quyết định.

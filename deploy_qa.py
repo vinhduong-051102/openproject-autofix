@@ -120,7 +120,7 @@ DEFAULTS = {
     # trạng thái OpenProject (id) của ticket giao cho mình cũng được QA lại trên server; ĐẠT → chuyển Resolved + người QA
     # (vd [98] = Review). Đặt trong deploy.json "qa_review_status_ids" hoặc QA_REVIEW_STATUSES=98 trong .env
     "qa_review_status_ids": [],
-    "qa_model": "gemini-3.8-flash-medium",
+    "qa_model": "gemini-4-hydrogen-medium",
     "qa_calls_per_round": 8,
     # Giới hạn MỖI lần gọi Gemini khi QA (một vòng bình thường ~1 phút). Hết giờ thì thử lại vòng đó 1 lần —
     # trước đây dùng chung GEMINI_TIMEOUT (900s) và treo là bỏ luôn ticket.
