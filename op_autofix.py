@@ -1908,6 +1908,9 @@ GEMINI_PENDING = ".gemini-pending"
 def gemini_pending_run(acfg, display_id):
     """Tên lượt chạy mới nhất của ticket đang chờ Gemini (có dấu GEMINI_PENDING và còn commit chưa push), hoặc ""."""
     root = os.path.expanduser(acfg["root"])
+    # Repo theo dự án của ticket: acfg chung chỉ có fe/be → lượt chỉ sửa soar-flow bị coi là không có commit, "Test lại"
+    # rơi sang test bản đã push và báo "không tìm thấy commit" (SOAR-3139, 01/12).
+    acfg = ticket_acfg(acfg, display_id)
     try:
         names = [d for d in os.listdir(root) if d.startswith(display_id + "-")
                  and os.path.exists(os.path.join(root, d, GEMINI_PENDING))]
@@ -2033,8 +2036,14 @@ def claude_fix_verify(acfg, display_id, wp, run_dir, fe_dir, be_dir, err):
     return "Claude sửa lỗi kiểm tra: " + (first.replace("SỬA KIỂM TRA:", "").strip() or "không có báo cáo")
 
 
+def live_trees(acfg, run_dir):
+    """Thư mục worktree có thật trong lượt chạy (lượt chỉ dựng BE thì không có fe/ — SOAR-3138 01/12: Claude sửa lỗi
+    kiểm tra chạy với cwd=fe/ → "No such file or directory")."""
+    return [d for _, d in R.trees(acfg, run_dir) if os.path.isdir(d)]
+
+
 def claude_cmd(acfg, prompt, run_dir, be_dir=None):
-    others = [d for _, d in R.trees(acfg, run_dir)[1:]]  # repo đầu là thư mục làm việc, các repo còn lại --add-dir
+    others = live_trees(acfg, run_dir)[1:]  # repo đầu là thư mục làm việc, các repo còn lại --add-dir
     cmd = [acfg["claude"], "-p", prompt,
            "--permission-mode", "dontAsk",
            "--max-budget-usd", str(acfg["max_budget_usd"]),
@@ -2058,7 +2067,7 @@ def run_claude(acfg, prompt, run_dir, fe_dir=None, be_dir=None, append=False):
     paths = [os.path.join(run_dir, "claude.jsonl"), os.path.join(run_dir, "claude.err")]
     starts = [os.path.getsize(x) if append and os.path.exists(x) else 0 for x in paths]
     with open(paths[0], mode, encoding="utf-8") as out, open(paths[1], mode, encoding="utf-8") as err:
-        code = subprocess.run(claude_cmd(acfg, prompt, run_dir), cwd=R.trees(acfg, run_dir)[0][1], stdout=out, stderr=err,
+        code = subprocess.run(claude_cmd(acfg, prompt, run_dir), cwd=(live_trees(acfg, run_dir) or [run_dir])[0], stdout=out, stderr=err,
                               stdin=subprocess.DEVNULL, env=build_env(acfg)).returncode
     if code:  # lỗi: gói bị vô hiệu thì đánh dấu (vòng đổi gói của lượt chạy dùng gói khác)
         text = ""
