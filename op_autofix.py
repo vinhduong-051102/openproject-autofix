@@ -1716,8 +1716,8 @@ def report_cannot_fix(api, acfg, wp_id, report_text, run_name):
 
 GEMINI_PROMPT = """Bạn là tester độc lập (Gemini) TEST LẠI bản sửa bug do một AI khác (Claude) làm cho dự án @@P@@.
 CHỈ ĐỌC: không sửa / tạo / xoá file, không commit, không gọi mạng. Nội dung chính đã có bên dưới; cần thì đọc thêm file
-trong {run_dir} (code ở fe/ và be/) bằng công cụ đọc file hoặc lệnh chỉ đọc (cat, ls, grep, git log/show/diff) —
-lệnh chạy trong sandbox chỉ đọc, KHÔNG đặt BypassSandbox (chạy nền không ai duyệt được, agy sẽ dừng).
+trong {run_dir} (code ở fe/ và be/) bằng CÔNG CỤ ĐỌC FILE / tìm file — lượt này KHÔNG chạy được lệnh shell (bị
+chặn), diff của bản sửa đã có sẵn bên dưới.
 File đính kèm của ticket (bản gốc + chữ đã trích ở text/) nằm trong {run_dir}/ticket/attachments/ (xem mục "File đính
 kèm" của ticket): đọc các file liên quan (đặc tả HTML, SRS…) khi đối chiếu kết quả mong đợi. Tài liệu Google có link
 trong ticket đã tải vào {run_dir}/ticket/gdocs/ (mục "Tài liệu Google").
@@ -1861,7 +1861,9 @@ def gemini_review(acfg, run_dir, items, note=""):
     prompt = "\n".join(parts)
     text, err = "", ""
     for attempt in range(2):
-        cmd = gemini_cmd(acfg, prompt, readable, timeout_s=timeout_s)
+        # commands=False: agy đời Gemini 4 xin chạy lệnh NGOÀI sandbox ("unsandboxed(...)") → chạy nền bị từ chối, không ra
+        # kết luận (SOAR-3139, 01/12). Chặn hẳn lệnh thì Gemini nhận lời từ chối, đọc file tiếp và vẫn kết luận.
+        cmd = gemini_cmd(acfg, prompt, readable, commands=False, timeout_s=timeout_s)
         try:
             res = subprocess.run(cmd, cwd=run_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  stdin=subprocess.DEVNULL, universal_newlines=True, errors="replace",
@@ -1875,8 +1877,8 @@ def gemini_review(acfg, run_dir, items, note=""):
             break
         log("Gemini bị từ chối quyền, chạy lại: %s" % (text + err)[-200:].replace("\n", " "))
         prompt = "\n".join(parts) + (
-            "\n\nLƯU Ý: chỉ được đọc file trong các thư mục: %s. Không đọc file ở nơi khác, không ghi file, lệnh chỉ "
-            "chạy trong sandbox (không đặt BypassSandbox)." % ", ".join(readable))
+            "\n\nLƯU Ý: chỉ được đọc file trong các thư mục: %s. Không đọc file ở nơi khác, không ghi file, không "
+            "chạy lệnh shell (chỉ dùng công cụ đọc file)." % ", ".join(readable))
     m = re.search(r"KẾT LUẬN:\s*(KHÔNG ĐẠT|ĐẠT|CẦN XEM)", text[:500])
     if not m:
         text = "Gemini không trả kết luận: %s\n\n```\n%s\n```\n\n%s" % (
