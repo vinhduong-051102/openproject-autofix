@@ -60,6 +60,12 @@ for _bin in reversed(envconf.extra_path()):
     if _bin not in os.environ.get("PATH", "").split(os.pathsep):
         os.environ["PATH"] = _bin + os.pathsep + os.environ.get("PATH", "")
 
+# Service systemd không có JAVA_HOME của shell → mvn rơi về java mặc định hệ thống; 30/11 java mặc định đổi sang
+# JRE 21 (không có javac) → "release version 17 not supported" (SOAR-3138/3142/3144). Có JDK sdkman thì dùng nó.
+_sdk_java = os.path.expanduser("~/.sdkman/candidates/java/current")
+if not os.environ.get("JAVA_HOME") and os.path.isfile(os.path.join(_sdk_java, "bin", "javac")):
+    os.environ["JAVA_HOME"] = _sdk_java
+
 AUTOFIX_DEFAULTS = {
     "enabled": True,
     "events": ["NEW", "REOPENED"],
