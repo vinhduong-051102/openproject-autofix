@@ -15,6 +15,7 @@ import re
 TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE = os.environ.get("OP_WATCH_ENV_FILE") or os.path.join(TOOL_DIR, ".env")
 _VAR = re.compile(r"\$\{(\w+)\}")
+DOTENV_MARK = "OP_WATCH_DOTENV_KEYS"  # các khoá trong os.environ do .env đặt (không phải biến môi trường thật)
 
 
 def _expand(value):
@@ -22,10 +23,18 @@ def _expand(value):
 
 
 def load_dotenv(path=ENV_FILE):
-    """Nạp .env vào os.environ, không ghi đè biến môi trường đã có."""
+    """
+    Nạp .env vào os.environ, không ghi đè biến môi trường thật đã có.
+    Khoá do .env đặt được ghi vào DOTENV_MARK; tiến trình con (lượt autofix, QA… do op-watch / dashboard sinh ra) thừa
+    hưởng cả giá trị lẫn dấu → coi các khoá đó là chưa đặt và đọc lại .env hiện tại. Nhờ vậy sửa .env có hiệu lực từ
+    lượt sau mà không cần restart service (01/12: GEMINI_MODEL cũ nằm trong op-watch từ lúc boot, lượt mới vẫn dùng).
+    """
     os.environ.setdefault("TOOL_DIR", TOOL_DIR)
+    for key in filter(None, os.environ.pop(DOTENV_MARK, "").split(",")):
+        os.environ.pop(key, None)
     if not os.path.exists(path):
         return
+    loaded = []
     with open(path, encoding="utf-8") as f:
         for raw in f:
             line = raw.strip()
@@ -45,6 +54,9 @@ def load_dotenv(path=ENV_FILE):
                 value = _expand(re.split(r"\s+#", value, 1)[0].strip())
             if value and not os.environ.get(key):
                 os.environ[key] = value
+                loaded.append(key)
+    if loaded:
+        os.environ[DOTENV_MARK] = ",".join(loaded)
 
 
 load_dotenv()
