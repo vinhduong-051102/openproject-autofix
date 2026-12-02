@@ -136,7 +136,7 @@ def process(acfg, gitea, label, repo, own, dev, dry_run, log_path):
                      cwd=repo).strip().splitlines()
     if not pending:
         return "%s: không có commit mới" % label
-    tickets = sorted(set(re.findall(r"\[(%s)\]" % envconf.TICKET_RX, "\n".join(pending))))
+    tickets = sorted(set(re.findall(envconf.TICKET_TAG_RX, "\n".join(pending))))
     work = tempfile.mkdtemp(prefix="merge-%s-" % label.lower(), dir=os.path.expanduser(acfg["root"]))
     os.rmdir(work)
     af.run(["git", "worktree", "add", "-q", "--detach", work, "origin/" + own], cwd=repo)

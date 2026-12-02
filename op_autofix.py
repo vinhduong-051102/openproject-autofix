@@ -3179,8 +3179,8 @@ def follow(root, target):
 def ticket_commits(repo_dir, display_id):
     """Commit đã sửa ticket trên nhánh hiện tại (mới nhất trước), nhận theo tiền tố `[SOAR-xxxx]` của message."""
     out = run(["git", "log", "--no-merges", "--format=%H %s", "HEAD"], cwd=repo_dir, check=False)
-    tag = "[%s]" % display_id
-    return [line.split(" ", 1)[0] for line in out.splitlines() if " " in line and tag in line.split(" ", 1)[1][:40]]
+    tag = re.compile(envconf.ticket_tag_rx(display_id))
+    return [line.split(" ", 1)[0] for line in out.splitlines() if " " in line and tag.search(line.split(" ", 1)[1][:40])]
 
 
 def review_ticket(api, cfg, acfg, ref, profile=None, gemini_from=None):

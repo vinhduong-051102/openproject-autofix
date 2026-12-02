@@ -239,6 +239,13 @@ if _PREFIXES and TICKET_PREFIX not in _PREFIXES and not get("OP_TICKET_PREFIX"):
 TICKET_PREFIXES = list(dict.fromkeys([TICKET_PREFIX] + _PREFIXES))
 # regex một mã ticket của BẤT KỲ dự án nào (không có nhóm bắt)
 TICKET_RX = r"(?:%s)-\d+" % "|".join(re.escape(p) for p in sorted(TICKET_PREFIXES, key=len, reverse=True))
+# Mã ticket trong message commit: "[ABC-1] fix: …" hoặc "fix(ABC-1): …" (repo dùng conventional commit).
+TICKET_TAG_RX = r"[\[(](%s)[\])]" % TICKET_RX
+
+
+def ticket_tag_rx(display_id):
+    """Regex (Python, cũng dùng được với git log -E --grep) khớp mã ticket này trong message commit."""
+    return r"(\[|\()%s(\]|\))" % re.escape(display_id)
 # Tên dự án dùng trong prompt; tên người được giao (trống = tên tài khoản API trên OpenProject).
 PROJECT_NAME = get("OP_PROJECT_NAME", TICKET_PREFIX)
 ASSIGNEE_NAME = get("OP_ASSIGNEE_NAME", "")

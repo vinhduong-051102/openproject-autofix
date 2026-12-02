@@ -3578,9 +3578,9 @@ def _review_queue(api=None, proj=None):
     for w in wps:
         t = w.get("displayId") or "WP-%s" % w["id"]
         last = qa_history(t) or {}
-        fe_h = [l.split()[0] for l in git_lines(acfg["fe_repo"], "log", "--no-merges", "-F", "--grep=[%s]" % t,
+        fe_h = [l.split()[0] for l in git_lines(acfg["fe_repo"], "log", "--no-merges", "-E", "--grep=" + envconf.ticket_tag_rx(t),
                                                  "--format=%H", "origin/" + acfg["fe_upstream"])]
-        be_h = [l.split()[0] for l in git_lines(acfg["be_repo"], "log", "--no-merges", "-F", "--grep=[%s]" % t,
+        be_h = [l.split()[0] for l in git_lines(acfg["be_repo"], "log", "--no-merges", "-E", "--grep=" + envconf.ticket_tag_rx(t),
                                                  "--format=%H", "origin/" + acfg["be_upstream"])]
         if last.get("build") == build:
             state, note = "done", "đã QA trên bản này: %s" % last.get("verdict")
@@ -3775,7 +3775,7 @@ def run_one(proj, dry_run=False, only=None, auto_only=False, force=False, review
         if auto_only:  # review_watch: cùng điều kiện như ticket lấy từ OpenProject (có bản sửa trên server, chưa QA)
             auto = set(only)
     else:
-        new = sorted({t for items in commits.values() for _, s in items for t in re.findall(r"\[(%s)\]" % envconf.TICKET_RX, s)})
+        new = sorted({t for items in commits.values() for _, s in items for t in re.findall(envconf.TICKET_TAG_RX, s)})
         try:
             auto = set(resolved_mine(api, cfg, acfg, dcfg)) - set(new) - set(waiting)
         except Exception as ex:  # noqa: BLE001 — không đọc được OpenProject thì vẫn QA như cũ
@@ -3881,8 +3881,8 @@ def _qa_loop(api, cfg, acfg, dcfg, me_id, tickets, commits, deployed_parts, depl
         if stop["msg"]:
             return
         started_at = _now_us()
-        hashes = [(label, repo, [h for h, s in commits[label] if "[%s]" % display_id in s] or
-                   [l.split()[0] for l in git_lines(repo, "log", "--no-merges", "-F", "--grep=[%s]" % display_id,
+        hashes = [(label, repo, [h for h, s in commits[label] if re.search(envconf.ticket_tag_rx(display_id), s)] or
+                   [l.split()[0] for l in git_lines(repo, "log", "--no-merges", "-E", "--grep=" + envconf.ticket_tag_rx(display_id),
                                                     "--format=%H", "origin/" + up)])
                   for label, repo, up in [("FE", acfg["fe_repo"], acfg["fe_upstream"]),
                                           ("BE", acfg["be_repo"], acfg["be_upstream"])] +
