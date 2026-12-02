@@ -616,7 +616,14 @@ def soar_call(qa_dir, call, dcfg=None):
             time.sleep(15)
         out = once()
         if is_transient(out):
-            raise ServerChanged("server không phản hồi (%s)" % out.strip().splitlines()[0][:120])
+            if not api_alive(dcfg):
+                raise ServerChanged("server không phản hồi (%s)" % out.strip().splitlines()[0][:120])
+            # Server SOAR vẫn sống mà riêng request này vẫn 502/503/504: thường do đường dẫn / host sai (vd
+            # soar.<domain>/sv-playbook/... — domain FE không có route Playbooks, luôn 502). Trước đây coi là server
+            # đổi → huỷ cả lượt, xếp lại hàng chờ, 10 phút sau lặp y hệt (SOAR-3139 QA lại mãi). Trả lỗi cho Gemini.
+            out = ("(công cụ: request này vẫn lỗi sau khi gọi lại, trong khi server SOAR vẫn phản hồi bình thường — "
+                   "nhiều khả năng sai đường dẫn / host hoặc route này không có dịch vụ phía sau. Đừng gửi lại y "
+                   "nguyên; đổi đường dẫn theo mã nguồn hoặc kết luận nếu không kiểm được.)\n") + out
     regen = _regen_code(qa_dir, call, dcfg, method, out)
     if regen:
         return regen

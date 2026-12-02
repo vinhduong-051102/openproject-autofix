@@ -25,5 +25,32 @@ class TransientTest(unittest.TestCase):
         self.assertFalse(d.is_transient("some other text"))
 
 
+class SoarCallTransientTest(unittest.TestCase):
+    """Request lỗi 502 lặp lại trong khi server vẫn sống: trả lỗi cho Gemini, không huỷ cả lượt QA."""
+
+    def _run(self, alive):
+        dcfg = {"server_retry_minutes": 0}
+        orig = (d.subprocess.run, d.api_alive, d.be_api_precheck, d._regen_code)
+        class R:
+            stdout = "HTTP 502\n\nBad Gateway"
+        d.subprocess.run = lambda *a, **k: R()
+        d.api_alive = lambda c: alive
+        d.be_api_precheck = lambda *a, **k: None
+        d._regen_code = lambda *a, **k: None
+        try:
+            return d.soar_call("/tmp", {"method": "GET", "target": "https://x/sv-playbook/api/v1/flags"}, dcfg)
+        finally:
+            d.subprocess.run, d.api_alive, d.be_api_precheck, d._regen_code = orig
+
+    def test_alive_server_returns_error_to_model(self):
+        out = self._run(True)
+        self.assertIn("HTTP 502", out)
+        self.assertIn("server SOAR vẫn phản hồi", out)
+
+    def test_dead_server_still_stops_run(self):
+        with self.assertRaises(d.ServerChanged):
+            self._run(False)
+
+
 if __name__ == "__main__":
     unittest.main()
