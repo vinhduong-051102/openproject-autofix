@@ -147,7 +147,7 @@ def state():
         # Lý do hàng chờ chưa chạy được (rỗng = đã có gói còn hạn mức).
         "pending_ready": followup_block(root, acfg),
         **jobs(),
-        "gemini": gemini_usage(), "parallel": parallel_settings(acfg), "review_queue": review_queue(),
+        "gemini": gemini_usage() if acfg.get("gemini_enabled") else {"groups": [], "checked_at": None, "error": "", "busy": False, "disabled": True}, "parallel": parallel_settings(acfg), "review_queue": review_queue(),
         "running_now": sum(1 for r in runs if r["state"] in ("preparing", "running", "shipping")),
         "projects": projects_brief(cfg),
         "picks": cherry.picks(root),
