@@ -2194,7 +2194,8 @@ def _read_paths(run_dir):
     seen = set()
     for name in ("claude.jsonl", "claude.jsonl.interrupted"):
         for e in read_events(os.path.join(run_dir, name)):
-            content = (e.get("message") or {}).get("content")
+            msg = e.get("message")  # sự kiện "system" (permission_denied…) có message là chuỗi
+            content = msg.get("content") if isinstance(msg, dict) else None
             for c in content if isinstance(content, list) else []:
                 if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Read":
                     fp = (c.get("input") or {}).get("file_path")

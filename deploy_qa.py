@@ -2837,10 +2837,11 @@ def qa_requests_from_claude(path):
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
-                msg = (json.loads(line).get("message") or {})
-            except ValueError:
+                msg = json.loads(line).get("message") or {}
+            except (ValueError, AttributeError):
                 continue
-            content = msg.get("content")
+            # Sự kiện "system" (vd subtype permission_denied của CLI mới) có message là chuỗi → bỏ qua.
+            content = msg.get("content") if isinstance(msg, dict) else None
             for c in content if isinstance(content, list) else []:
                 if not isinstance(c, dict):
                     continue
