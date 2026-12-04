@@ -3372,7 +3372,7 @@ def qa_ticket(api, cfg, acfg, dcfg, me_id, display_id, commits, deployed, guard=
             lk.close()
     if verdict:  # "" = không phải ticket của mình / không ở trạng thái QA → không ghi
         af.log_time(api, dict(af.AUTOFIX_DEFAULTS, **acfg), display_id, time.time() - t0, "test",
-                    "[QA tự động] Gemini QA trên server test (%s) — %s" % (deployed, verdict[:120]))
+                    "[QA tự động] %s QA trên server test (%s) — %s" % ("Gemini" if dcfg["qa_engine"] == "gemini" else "Claude", deployed, verdict[:120]))
     return verdict, path
 
 
