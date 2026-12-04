@@ -116,7 +116,8 @@ def credentials(cfg, name, password=None):
     if not cfg.get("accounts") and not cfg.get("app_user"):
         sys.exit("Chưa có tài khoản đăng nhập app (tab Dự án → Server test → Tài khoản đăng nhập app)")
     accounts = cfg.get("accounts") or {cfg["app_user"]: {"password": cfg.get("app_password") or ""}}
-    name = name or cfg.get("default_account") or cfg["app_user"]
+    # SOAR_QA_ACCOUNT: tài khoản của lượt QA đang chạy (deploy_qa giữ riêng cho từng lượt song song).
+    name = name or os.environ.get("SOAR_QA_ACCOUNT") or cfg.get("default_account") or cfg["app_user"]
     if name in accounts:
         return name, accounts[name]["password"]
     ticket_accounts = set(cfg.get("qa_ticket_accounts") or [])

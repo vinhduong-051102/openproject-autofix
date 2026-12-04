@@ -2660,6 +2660,28 @@ def add_pending(ids, reason=""):
 QA_TOOL_RETRY_MAX = 3  # lỗi công cụ QA (Gemini treo / không trả kết quả) trên cùng một bản build: thử lại tối đa
 
 
+def acquire_qa_account(dcfg, wait_s=1800):
+    """Giữ riêng một tài khoản trong qa_account_pool cho lượt QA (khoá file, không chặn lượt khác).
+    → (tên tài khoản hoặc "" khi không cấu hình nhóm, file khoá cần đóng hoặc None). Hết chỗ thì chờ."""
+    accounts = (dcfg.get("accounts") or {})
+    pool = [a for a in (dcfg.get("qa_account_pool") or []) if a in accounts]
+    if not pool:
+        return "", None
+    os.makedirs(envconf.CACHE_DIR, mode=0o700, exist_ok=True)
+    deadline = time.time() + wait_s
+    while True:
+        for name in pool:
+            lk = open(os.path.join(envconf.CACHE_DIR, "qa-account-%s.lock" % name), "w")
+            try:
+                fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return name, lk
+            except OSError:
+                lk.close()
+        if time.time() > deadline:  # cả nhóm bận quá lâu: dùng chung tài khoản đầu (như trước khi có nhóm)
+            return pool[0], None
+        time.sleep(5)
+
+
 def tool_errors(display_id, build, add=False):
     """Số lần QA lỗi công cụ của ticket trên bản build (add=True: cộng thêm 1). Bản build khác thì đếm lại từ 0."""
     path = os.path.join(envconf.autofix_root(), "qa-tool-errors.json")
@@ -3404,6 +3426,11 @@ def _qa_ticket(api, cfg, acfg, dcfg, me_id, display_id, commits, deployed, guard
                                   qa_dir=qa_dir, soar_api=SOAR_API, fe_url=dcfg["fe_url"], ui_check=UI_CHECK,
                                   ticket_accounts=", ".join(dcfg.get("qa_ticket_accounts") or []) or "trống — không dùng")
         prompt += "\n\n" + ANTI_FALSE_PASS
+        if acfg.get("_qa_account"):
+            prompt += ("\n\n# TÀI KHOẢN CỦA LƯỢT QA NÀY\nTài khoản QA mặc định của lượt này là `%s` (cùng quyền QA_superadmin, FULL "
+                       "quyền). soar_api.py / ui_check.py tự dùng tài khoản này khi không truyền --as. KHÔNG dùng --as "
+                       "QA_superadmin hay tài khoản QA_superadmin_NN khác: các lượt QA khác đang chạy song song bằng các "
+                       "tài khoản đó, đăng nhập vào sẽ đá phiên của họ.\n" % acfg["_qa_account"])
         prompt += "\n# RULE TỪ CÁC LẦN QA SAI TRƯỚC (BẮT BUỘC TUÂN THEO)\n" + load_qa_rules()
         with open(os.path.join(qa_dir, "prompt.md"), "w", encoding="utf-8") as f:
             f.write(prompt)
@@ -3962,8 +3989,15 @@ def _qa_loop(api, cfg, acfg, dcfg, me_id, tickets, commits, deployed_parts, depl
             return
         slot = af.acquire_slot(os.path.expanduser(acfg["root"]), acfg) if dcfg["qa_engine"] != "gemini" else None
         try:
-            verdict, path = qa_ticket(api, cfg, acfg, dcfg, me_id, display_id, hashes, deployed, guard,
-                                      fix_missing=fix_missing)
+            account, account_lock = acquire_qa_account(dcfg)
+            try:
+                if account:
+                    log("%s: QA bằng tài khoản %s" % (display_id, account))
+                verdict, path = qa_ticket(api, cfg, dict(acfg, _qa_account=account) if account else acfg, dcfg, me_id,
+                                          display_id, hashes, deployed, guard, fix_missing=fix_missing)
+            finally:
+                if account_lock:
+                    account_lock.close()
             if verdict:  # "" = bỏ qua, lý do đã ghi log trong qa_ticket
                 log("%s: %s" % (display_id, verdict))
             if verdict and QA_TOOL_ERROR not in verdict:

@@ -880,6 +880,8 @@ def build_env(acfg):
     add = [x for x in extra if os.path.isdir(x) and x not in have]
     if add:
         env["PATH"] = os.pathsep.join(have + add) if not node_bin else env["PATH"] + os.pathsep + os.pathsep.join(add)
+    if acfg.get("_qa_account"):  # lượt QA song song: soar_api / ui_check mặc định dùng tài khoản riêng của lượt
+        env["SOAR_QA_ACCOUNT"] = acfg["_qa_account"]
     # Gói Claude: lượt chạy đã chọn gói (use_profile) thì dùng gói đó, không thì gói đang chọn trên trang theo dõi.
     if "_config_dir" in acfg:
         config_dir, token_file = acfg["_config_dir"], acfg.get("_token_file")
