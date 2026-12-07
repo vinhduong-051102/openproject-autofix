@@ -273,6 +273,26 @@ Gemini / Claude kết luận ĐẠT thì tool kiểm tra lại trước mọi co
   năng (từ khoá lấy từ tên file / package Java đã sửa) → **KHÔNG TỰ TEST ĐƯỢC**.
 Kiểm thử: `python3 -m unittest discover -s tests` (dùng `tests/fixtures/SOAR-2896-qa`).
 
+### Agent theo bước + nhiều tài khoản Gemini (`agents.py`)
+Trang theo dõi → Hệ thống → **Agent theo bước**: mỗi bước (Sửa code / Test lại bản sửa / QA server test) chọn engine
+**Claude** (các gói Claude) hoặc **Gemini** (agy) + mô hình (danh sách Gemini lấy từ `agy models`, gồm cả Claude/GPT
+chạy qua agy — tính vào hạn mức Google). Lưu ở `config.json` → `autofix.agent_steps`; chưa lưu thì theo khoá cũ
+(`CLAUDE_MODEL`, `GEMINI_*`, `QA_ENGINE` / `QA_MODEL`). Ô **Tự chuyển engine**: engine đã chọn hết hạn mức / không còn
+gói (tài khoản) dùng được → chạy bằng engine còn lại, cả lúc bắt đầu lẫn giữa chừng (làm tiếp trên cùng worktree).
+- Sửa code bằng Gemini: agy chế độ ghi, chỉ ghi được trong thư mục lượt chạy, lệnh giới hạn như Claude (`git -C
+  <worktree> add/commit/…`, build/lint), chặn push / fetch / checkout / mạng; thêm `remote.*.pushurl` giả qua biến
+  môi trường nên git không push được kể cả lách quy tắc. Nhật ký chuyển sang dạng Claude trong `claude.jsonl` (trang
+  hiện thao tác như thường), bản gốc ở `gemini-fix.jsonl`. Các bước sửa phụ của lượt (đối chiếu đặc tả, sửa lỗi kiểm
+  tra) chạy cùng engine.
+- Test lại bằng Claude: phiên Claude riêng chỉ đọc (Read / Glob / Grep), cùng prompt và định dạng kết luận với Gemini,
+  ghi vào `gemini.md` như cũ.
+- Tài khoản Gemini: **Tài khoản máy** (agy đăng nhập sẵn, keyring) + các tài khoản thêm trên trang ("Thêm tài khoản
+  Google" → mở link, đăng nhập, dán authorization code). Mỗi tài khoản thêm có HOME riêng
+  `~/.config/op-watch/agy-homes/<tên>` (agy lưu token vào file ở đó), danh sách ở `autofix.gemini_accounts`. Mỗi lần
+  chạy chọn tài khoản còn nhiều hạn mức nhất theo nhóm của mô hình (Gemini / Claude-GPT); báo hết hạn mức thì đánh dấu
+  (`<root>/.gemini-exhausted.json`, tới giờ làm mới) và chạy lại bằng tài khoản khác. Hạn mức từng tài khoản ở
+  `<root>/.usage/gemini*.json`.
+
 ### QA Gemini tra API BE (`be_api.py`)
 Bundle FE chỉ có đường dẫn gốc (`CHANGE_USER:"/api/v1/cases/swap-user"`), không có phương thức, `{id}` hay body, nên
 Gemini hay dựng sai request rồi nhận 400/404/405 tới hết vòng (SOAR-1437 thiếu `/{id}` → trúng `PUT /cases/{id}`;

@@ -37,6 +37,7 @@ import op_watch  # noqa: E402
 import cherry  # noqa: E402  gắp commit sang nhánh khác
 import runstate  # noqa: E402
 import qa_issues  # noqa: E402  nhật ký sự cố QA test / QA server
+import agents as AG  # noqa: E402  engine + mô hình theo bước, nhiều tài khoản Gemini (agy)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACTIVE_STATES = ("queued", "preparing", "running", "shipping")
@@ -147,7 +148,8 @@ def state():
         # Lý do hàng chờ chưa chạy được (rỗng = đã có gói còn hạn mức).
         "pending_ready": followup_block(root, acfg),
         **jobs(),
-        "gemini": gemini_usage() if acfg.get("gemini_enabled") else {"groups": [], "checked_at": None, "error": "", "busy": False, "disabled": True}, "parallel": parallel_settings(acfg), "review_queue": review_queue(),
+        "gemini": gemini_usage() if acfg.get("gemini_enabled") else {"groups": [], "checked_at": None, "error": "", "busy": False, "disabled": True, "accounts": [], "logins": []}, "parallel": parallel_settings(acfg), "review_queue": review_queue(),
+        "agents": agents_state(acfg, root),
         "running_now": sum(1 for r in runs if r["state"] in ("preparing", "running", "shipping")),
         "projects": projects_brief(cfg),
         "picks": cherry.picks(root),
@@ -465,31 +467,14 @@ _GEMINI = {"at": 0, "data": None, "error": "", "busy": False}
 GEMINI_TTL = 300
 
 
-def _probe_gemini():
-    _, acfg, root = load()
-    cmd = [os.path.expanduser(acfg.get("gemini_cmd") or "~/.local/bin/agy"), "-p", "/usage", "--output-format", "json"]
+def _probe_gemini(slug=None):
+    """Hỏi hạn mức mọi tài khoản agy (hoặc một tài khoản) — agy /usage, không tốn token."""
     try:
-        res = subprocess.run(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                             universal_newlines=True, timeout=90)
-        groups = json.loads(res.stdout)["command"]["data"]["groups"]
-        out = []
-        for g in groups:
-            item = {"name": g.get("name"), "desc": g.get("description", "")}
-            for b in g.get("buckets", []):
-                key = "five_hour" if b.get("window") == "5h" else "seven_day" if b.get("window") == "weekly" else None
-                if not key:
-                    continue
-                reset = b.get("reset_time")
-                try:
-                    reset_ts = calendar.timegm(time.strptime(reset, "%Y-%m-%dT%H:%M:%SZ")) if reset else None
-                except ValueError:
-                    reset_ts = None
-                item[key] = {"used": round(1 - float(b.get("remaining_fraction", 1)), 4), "resetsAt": reset_ts}
-            out.append(item)
-        _GEMINI.update(at=time.time(), data=out, error="")
-        os.makedirs(os.path.join(root, ".usage"), exist_ok=True)
-        with open(os.path.join(root, ".usage", "gemini.json"), "w", encoding="utf-8") as f:
-            json.dump({"at": _GEMINI["at"], "groups": out}, f, ensure_ascii=False)
+        _, acfg, root = load()
+        for a in AG.accounts(acfg):
+            if not slug or a["slug"] == slug:
+                AG.probe(acfg, root, a)
+        _GEMINI.update(at=time.time(), error="")
     except Exception as ex:  # noqa: BLE001
         _GEMINI.update(at=time.time(), error="không đọc được hạn mức Gemini: %s" % str(ex)[:150])
     finally:
@@ -522,21 +507,179 @@ def review_queue(force=False):
             "qa_name": envconf.deploy_config().get("qa_user_name") or "người QA"}
 
 
-def gemini_usage(force=False):
-    """Hạn mức Gemini (cache 5 phút, đọc nền để không chặn trang)."""
-    if _GEMINI["data"] is None and not _GEMINI["at"]:
-        try:
-            _, _, root = load()
-            with open(os.path.join(root, ".usage", "gemini.json"), encoding="utf-8") as f:
-                saved = json.load(f)
-            _GEMINI.update(data=saved["groups"], at=saved["at"])
-        except (OSError, ValueError, KeyError):
-            pass
+def gemini_usage(force=False, slug=None):
+    """Hạn mức các tài khoản Gemini (cache 5 phút, hỏi lại ở luồng nền để không chặn trang). groups / checked_at là của
+    tài khoản đầu tiên (giữ tương thích phần hiển thị cũ)."""
+    _, acfg, root = load()
+    if not _GEMINI["at"]:
+        _GEMINI["at"] = max([AG.load_usage(root, a).get("at") or 0 for a in AG.accounts(acfg)] or [0])
     if (force or time.time() - _GEMINI["at"] > GEMINI_TTL) and not _GEMINI["busy"]:
         _GEMINI["busy"] = True
-        threading.Thread(target=_probe_gemini, daemon=True).start()
-    return {"groups": _GEMINI["data"] or [], "checked_at": _GEMINI["at"] or None, "error": _GEMINI["error"],
-            "busy": _GEMINI["busy"]}
+        threading.Thread(target=_probe_gemini, args=(slug,), daemon=True).start()
+    ex = AG.exhausted(root)
+    accts = []
+    for a in AG.accounts(acfg):
+        u = AG.load_usage(root, a)
+        accts.append({"name": a["name"], "slug": a["slug"], "default": a["home"] is None, "groups": u["groups"],
+                      "checked_at": u.get("at") or None, "error": u.get("error") or "", "login": u.get("login", True),
+                      "exhausted": [dict(v, group=k.split(":", 1)[1]) for k, v in ex.items()
+                                    if k.startswith(a["slug"] + ":")]})
+    first = accts[0] if accts else {}
+    return {"groups": first.get("groups") or [], "checked_at": first.get("checked_at"),
+            "error": _GEMINI["error"] or first.get("error") or "", "busy": _GEMINI["busy"], "accounts": accts,
+            "default_on": bool(acfg.get("gemini_default_account", True)),
+            "logins": [x.brief() for x in GEMINI_LOGINS.values()]}
+
+
+GEMINI_LOGINS = {}  # slug → AG.LoginSession đang chờ dán mã
+_MODELS = {"busy": False}
+
+
+def _refresh_models():
+    try:
+        _, acfg, root = load()
+        AG.models(acfg, root, force=True)
+    finally:
+        _MODELS["busy"] = False
+
+
+def agents_state(acfg, root):
+    """Engine + mô hình từng bước và danh sách mô hình cho trang (Agent theo bước)."""
+    try:
+        import deploy_qa
+        dcfg = dict(deploy_qa.DEFAULTS, **envconf.deploy_config())
+    except Exception:  # noqa: BLE001
+        dcfg = envconf.deploy_config()
+    models = AG.models(acfg, root, fetch=False)
+    if (not models.get("at") or time.time() - models["at"] > AG.MODELS_TTL) and not _MODELS["busy"] \
+            and acfg.get("gemini_enabled"):
+        _MODELS["busy"] = True
+        threading.Thread(target=_refresh_models, daemon=True).start()
+    return {"steps": AG.steps(acfg, dcfg), "labels": [list(x) for x in AG.STEPS], "models": models,
+            "saved": sorted((acfg.get("agent_steps") or {}).keys()), "gemini_enabled": bool(acfg.get("gemini_enabled")),
+            "defaults": {"claude": acfg.get("model") or "", "gemini": acfg.get("gemini_model") or "",
+                         "qa_gemini": dcfg.get("qa_model") or ""}}
+
+
+def gemini_account_entries(acfg):
+    return [dict(a) for a in (acfg.get("gemini_accounts") or [])]
+
+
+def gemini_action(kind, body):
+    """Các thao tác tài khoản Gemini / agent theo bước trên trang."""
+    cfg, acfg, root = load()
+    accts = {a["slug"]: a for a in AG.accounts(acfg)}
+    if kind == "set_agent_steps":
+        steps = AG.validate_steps(body.get("steps"))
+        if not steps:
+            raise ValueError("chưa chọn gì")
+        saved = dict(acfg.get("agent_steps") or {})
+        saved.update(steps)
+        save_autofix(agent_steps=saved)
+        labels = dict(AG.STEPS)
+        return "Đã lưu: " + "; ".join("%s → %s%s%s" % (labels[k], v["engine"].title(),
+                                                      " " + v["model"] if v["model"] else "",
+                                                      "" if v["fallback"] else " (không dự phòng)")
+                                      for k, v in steps.items())
+    if kind == "agy_models_refresh":
+        if not _MODELS["busy"]:
+            _MODELS["busy"] = True
+            threading.Thread(target=_refresh_models, daemon=True).start()
+        return "Đang lấy lại danh sách mô hình từ agy…"
+    if kind == "gemini_default":
+        save_autofix(gemini_default_account=bool(body.get("value")))
+        return "Đã %s tài khoản agy mặc định của máy" % ("dùng" if body.get("value") else "bỏ dùng")
+    if kind == "gemini_add_start":
+        name = (body.get("name") or "").strip()
+        if not name or len(name) > 60 or re.search(r"[/\\\x00-\x1f]", name):
+            raise ValueError("cần tên tài khoản (tối đa 60 ký tự, không / \\)")
+        slug = AG.slug(name)
+        if slug in accts or slug == "default" or any(a["name"] == name for a in accts.values()):
+            raise ValueError("tên %s đã có" % name)
+        acct = {"name": name, "slug": slug, "home": os.path.join(AG.HOMES_DIR, slug), "new": True}
+        return _start_login(acfg, acct)
+    if kind == "gemini_relogin":
+        acct = accts.get(body.get("slug"))
+        if not acct:
+            raise ValueError("không có tài khoản này")
+        return _start_login(acfg, dict(acct))
+    if kind == "gemini_add_code":
+        sess = GEMINI_LOGINS.get(body.get("slug"))
+        if not sess:
+            raise ValueError("không có phiên đăng nhập đang chờ — bấm thêm / đăng nhập lại")
+        ok, msg = sess.submit_code(body.get("code"), root)
+        if not ok:
+            raise ValueError(msg)
+        GEMINI_LOGINS.pop(sess.acct["slug"], None)
+        if sess.acct.get("new"):
+            home = sess.acct["home"].replace(os.path.expanduser("~"), "~", 1)
+            save_autofix(gemini_accounts=gemini_account_entries(acfg) + [{"name": sess.acct["name"], "home": home}])
+        _GEMINI["at"] = 0
+        return "%s: đã đăng nhập, đã lấy hạn mức" % sess.acct["name"]
+    if kind == "gemini_add_cancel":
+        sess = GEMINI_LOGINS.pop(body.get("slug"), None)
+        if sess:
+            sess.state = "cancelled"
+            sess.close()
+            if sess.acct.get("new") and sess.acct.get("home", "").startswith(AG.HOMES_DIR + os.sep):
+                import shutil
+                shutil.rmtree(sess.acct["home"], ignore_errors=True)
+        return "Đã huỷ đăng nhập"
+    if kind == "gemini_rename":
+        acct = accts.get(body.get("slug"))
+        new = (body.get("new_name") or "").strip()
+        if not acct or acct["home"] is None:
+            raise ValueError("chỉ đổi tên tài khoản đã thêm")
+        if not new or len(new) > 60 or any(a["name"] == new for a in accts.values()):
+            raise ValueError("tên mới trống / trùng")
+        if AG.slug(new) in accts and AG.slug(new) != acct["slug"]:
+            raise ValueError("tên mới trùng tài khoản khác")
+        entries = gemini_account_entries(acfg)
+        for e in entries:
+            if e.get("name") == acct["name"]:
+                e["name"] = new
+        # File hạn mức theo slug: đổi tên thì đổi theo.
+        new_acct = dict(acct, name=new, slug=AG.slug(new))
+        try:
+            os.replace(AG._usage_path(root, acct), AG._usage_path(root, new_acct))
+        except OSError:
+            pass
+        save_autofix(gemini_accounts=entries)
+        return "Đã đổi tên %s → %s" % (acct["name"], new)
+    if kind == "gemini_remove":
+        acct = accts.get(body.get("slug"))
+        if not acct or acct["home"] is None:
+            raise ValueError("tài khoản mặc định của máy không xoá ở đây (bỏ dùng bằng ô chọn)")
+        save_autofix(gemini_accounts=[e for e in gemini_account_entries(acfg) if e.get("name") != acct["name"]])
+        home = os.path.realpath(acct["home"])
+        if home.startswith(os.path.realpath(AG.HOMES_DIR) + os.sep):
+            import shutil
+            shutil.rmtree(home, ignore_errors=True)  # token đăng nhập của tài khoản nằm trong đây
+        try:
+            os.remove(AG._usage_path(root, acct))
+        except OSError:
+            pass
+        AG.clear_exhausted(root, acct)
+        return "Đã xoá tài khoản %s (và token đăng nhập của nó trên máy)" % acct["name"]
+    raise ValueError("thao tác không hợp lệ")
+
+
+def _start_login(acfg, acct):
+    old = GEMINI_LOGINS.pop(acct["slug"], None)
+    if old:
+        old.close()
+    sess = AG.LoginSession(acfg, acct)
+    GEMINI_LOGINS[acct["slug"]] = sess
+    for _ in range(40):
+        if sess.url or sess.state in ("error", "ended"):
+            break
+        time.sleep(0.5)
+    if not sess.url:
+        sess.close()
+        GEMINI_LOGINS.pop(acct["slug"], None)
+        raise ValueError("agy không đưa link đăng nhập (%s) %s" % (sess.state, sess.error or sess.text()[-300:]))
+    return "Mở link đăng nhập Google cho %s, đăng nhập xong copy mã (authorization code) dán vào ô bên dưới" % \
+        acct["name"]
 
 
 def parallel_settings(acfg):
@@ -1159,8 +1302,11 @@ def action(body):
         _REVIEWQ["at"] = 0
         return "Đang QA các ticket Review chưa QA trên bản đang chạy (bỏ qua nếu đang có merge / QA khác)"
     if kind == "probe_gemini":
-        gemini_usage(force=True)
+        gemini_usage(force=True, slug=body.get("slug"))
         return "Đang cập nhật hạn mức Gemini…"
+    if kind in ("set_agent_steps", "agy_models_refresh", "gemini_default", "gemini_add_start", "gemini_relogin",
+                "gemini_add_code", "gemini_add_cancel", "gemini_rename", "gemini_remove"):
+        return gemini_action(kind, body)
     if kind == "job_start":
         j = next((j for j in JOBS if j["key"] == body.get("key")), None)
         if not j or j["key"] == "dashboard":

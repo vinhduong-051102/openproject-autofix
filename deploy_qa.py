@@ -42,6 +42,7 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import op_autofix as af  # noqa: E402
+import agents as AG  # noqa: E402  engine + mô hình theo bước, nhiều tài khoản agy
 import op_watch  # noqa: E402
 
 import envconf  # noqa: E402
@@ -984,12 +985,21 @@ def gemini_qa(acfg, dcfg, qa_dir, display_id, deployed, guard=None):
                             extra=["--output-format", "json", "--json-schema", schema],
                             timeout_s=call_timeout - 15, model=dcfg.get("qa_model"))
         answer, diag = {}, []
+        qa_model = dcfg.get("qa_model") or acfg.get("gemini_model") or ""
         for attempt in (1, 2):
             # Gemini trả rỗng / JSON hỏng (thường do lỗi tạm của CLI / hạn mức): ghi stderr rồi thử lại vòng đó 1 lần.
+            # Mỗi lần chạy bằng tài khoản Google còn hạn mức (nhiều tài khoản agy — agents.py).
+            acct, why = (AG.pick_account(acfg, os.path.expanduser(acfg["root"]), qa_model, fresh=False)
+                         if acfg.get("root") else ({"name": AG.DEFAULT_NAME, "slug": "default", "home": None}, ""))
+            if acct is None:
+                diag.append({"attempt": attempt, "error": "không còn tài khoản Gemini: %s" % why})
+                answer = {"done": True, "verdict": "KHÔNG TỰ TEST ĐƯỢC",
+                          "result": "Gemini hết hạn mức / chưa đăng nhập ở mọi tài khoản: %s" % why}
+                break
             try:
                 res = subprocess.run(cmd, cwd=qa_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      universal_newlines=True, errors="replace", timeout=call_timeout,
-                                     stdin=subprocess.DEVNULL)
+                                     stdin=subprocess.DEVNULL, env=AG.account_env(acct))
                 line = [l for l in res.stdout.splitlines() if l.startswith("{")]
                 try:
                     answer = (json.loads(line[-1]).get("structured_output") or {}) if line else {}
@@ -997,7 +1007,10 @@ def gemini_qa(acfg, dcfg, qa_dir, display_id, deployed, guard=None):
                     answer = {}
                 if not answer:
                     diag.append({"attempt": attempt, "rc": res.returncode, "stderr": res.stderr[-1500:],
-                                 "stdout_tail": res.stdout[-500:]})
+                                 "stdout_tail": res.stdout[-500:], "account": acct["name"]})
+                    if acfg.get("root") and AG.quota_hit(res.stderr + "\n" + res.stdout[-2000:]):
+                        AG.mark_exhausted(os.path.expanduser(acfg["root"]), acct, res.stderr[-200:], qa_model)
+                        log("%s: Gemini tài khoản %s hết hạn mức → đổi tài khoản" % (display_id, acct["name"]))
             except subprocess.TimeoutExpired:
                 # Gemini treo (không trả gì): thử lại vòng này 1 lần; vẫn treo thì là lỗi công cụ (QA lại lượt sau).
                 diag.append({"attempt": attempt, "error": "Gemini không trả lời sau %ds" % call_timeout})
@@ -1145,7 +1158,43 @@ def load(proj=None):
     deploy_repos(acfg)
     dcfg = dict(DEFAULTS)
     dcfg.update(envconf.overlay(envconf.deploy_config(proj["key"]), ROLLOUT_ENV))
+    apply_qa_step(acfg, dcfg)
     return cfg, acfg, dcfg
+
+
+def apply_qa_step(acfg, dcfg):
+    """Engine + mô hình bước QA chọn trên trang theo dõi (Agent theo bước) đè lên qa_engine / qa_model."""
+    if not (acfg.get("agent_steps") or {}).get("qa"):
+        return
+    s = AG.step(acfg, "qa", dcfg)
+    dcfg["qa_engine"] = s["engine"]
+    if s["model"]:
+        if s["engine"] == "gemini":
+            dcfg["qa_model"] = s["model"]
+        else:
+            dcfg["qa_claude_model"] = s["model"]
+
+
+def qa_engine_now(acfg, dcfg):
+    """Engine QA cho lượt này: engine đã chọn, không dùng được (hết hạn mức / không có gói) và bật dự phòng thì engine
+    còn lại. Trả (engine, ghi chú)."""
+    s = AG.step(acfg, "qa", dcfg)
+    engine = dcfg["qa_engine"]
+    if not s["fallback"]:
+        return engine, ""
+    root = os.path.expanduser(acfg["root"])
+    model = dcfg.get("qa_model") or acfg.get("gemini_model") or ""
+    gem = (AG.pick_account(acfg, root, model, fresh=False) if acfg.get("gemini_enabled")
+           else (None, "Gemini đang tắt"))
+    if engine == "gemini" and gem[0] is None:
+        prof, _ = af.choose_profile(root, acfg, acfg.get("_profile"))
+        if prof:
+            return "claude", "Gemini không dùng được (%s) → QA bằng Claude %s" % (gem[1], prof["name"])
+    if engine == "claude":
+        prof, why = af.choose_profile(root, acfg, acfg.get("_profile"))
+        if prof is None and gem[0] is not None:
+            return "gemini", "không có gói Claude (%s) → QA bằng Gemini %s" % (why, model)
+    return engine, ""
 
 
 def deploy_targets(only_tickets=None, project=None):
@@ -3419,6 +3468,11 @@ def _qa_ticket(api, cfg, acfg, dcfg, me_id, display_id, commits, deployed, guard
     notify("[QA SERVER] %s" % display_id, "Đang test trên server 86 (%s): %s" % (
         dcfg["qa_engine"], wp.get("subject", "")))
     qa_start = time.time()  # khoảng thời gian QA: đọc log BE sau khi xong (verify_pass)
+    engine, engine_note = qa_engine_now(acfg, dcfg)
+    if engine != dcfg["qa_engine"]:
+        log("%s: %s" % (display_id, engine_note))
+        qa_issues.record("qa_engine_switch", engine_note, ticket=display_id, path=qa_dir, build=deployed)
+        dcfg = dict(dcfg, qa_engine=engine)
     if dcfg["qa_engine"] == "gemini":
         gemini_qa(acfg, dcfg, qa_dir, display_id, deployed, guard)
     else:
@@ -3439,8 +3493,8 @@ def _qa_ticket(api, cfg, acfg, dcfg, me_id, display_id, commits, deployed, guard
                "--max-budget-usd", str(acfg["max_budget_usd"]), "--output-format", "stream-json", "--verbose",
                "--allowedTools"] + QA_TOOLS + ["Edit(%s)" % scope, "Write(%s)" % scope] + \
               ["--disallowedTools"] + af.DISALLOWED_TOOLS
-        if acfg.get("model"):
-            cmd += ["--model", acfg["model"]]
+        if dcfg.get("qa_claude_model") or acfg.get("model"):
+            cmd += ["--model", dcfg.get("qa_claude_model") or acfg["model"]]
         try:  # gói bị vô hiệu → tự chạy lại bằng gói khác
             af.claude_oneshot(acfg, cmd, os.path.join(qa_dir, "claude.jsonl"), os.path.join(qa_dir, "claude.err"),
                               prefer=acfg.get("_profile"), cwd=qa_dir)

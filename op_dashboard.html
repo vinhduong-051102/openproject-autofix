@@ -383,6 +383,22 @@ section.fold.closed > :not(h2) { display: none !important; }
 .par-form .lf-title { font-weight: 600; color: var(--text); flex-basis: 100%; }
 .par-form .lf-sub { font-weight: 400; color: var(--text-3); font-size: 12px; }
 .g-group { font-size: 12px; color: var(--text-3); margin: 8px 0 2px; }
+.agent-steps { display: block; padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-2); }
+.agent-steps .lf-title { font-weight: 600; color: var(--text); display: block; margin-bottom: 8px; }
+.agent-steps .lf-sub { font-weight: 400; color: var(--text-3); font-size: 12px; }
+.agent-steps table { border-collapse: collapse; width: 100%; }
+.agent-steps td { padding: 4px 8px 4px 0; vertical-align: middle; white-space: nowrap; }
+.agent-steps td:first-child { color: var(--text); white-space: nowrap; }
+.agent-steps select { max-width: 100%; }
+.agent-steps .as-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.g-acct { border-top: 1px dashed var(--border); padding-top: 8px; margin-top: 8px; }
+.g-acct:first-of-type { border-top: 0; margin-top: 4px; }
+.g-acct .p-head { gap: 8px; }
+.g-login { margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.g-login a { word-break: break-all; }
+.g-login input { width: 100%; margin: 6px 0; box-sizing: border-box; }
+.g-add { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; align-items: center; }
+.g-add input { flex: 1; min-width: 160px; }
 .toast { position: fixed; bottom: 20px; right: 20px; background: var(--text); color: var(--bg); padding: 10px 14px; border-radius: 8px; font-size: 13px; max-width: 420px; opacity: 0; transform: translateY(8px); transition: all .2s; pointer-events: none; }
 .toast.show { opacity: 1; transform: none; }
 .toast.err { background: var(--crit-fill); color: #fff; }
@@ -515,7 +531,7 @@ header { flex-wrap: wrap; min-width: 0; }
 .tg-acts .tm-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .tg-acts input[type=text] { flex: 1; min-width: 180px; width: auto; }
 .tg-pick { display: flex; gap: 8px; align-items: flex-start; } .tg-pick input { margin-top: 12px; }
-.tg-acts button.danger { color: var(--crit); }
+.tg-acts button.danger, .g-acct button.danger { color: var(--crit); }
 #prjRmModal .modal-box { width: min(720px, 100%); }
 .prm-list { font-size: 13px; line-height: 1.6; max-height: 45vh; overflow: auto; }
 #prmGo { color: var(--crit); border-color: var(--crit); }
@@ -875,6 +891,7 @@ button.tg-reqlink { font-size: 11px; color: var(--accent); }
           <input type="number" min="1" max="10" step="1" id="parQa"></label>
         <button id="saveParallel">Lưu</button>
       </div>
+      <div class="agent-steps" id="agentSteps"></div>
       <div class="profile" id="gemini"></div>
       <div id="profiles"></div>
       <div class="profile kv-box" id="kvBox"></div>
@@ -1531,8 +1548,9 @@ function renderSummaries() {
   const a = S.profiles.find((p) => p.active);  // gói lượt sau sẽ dùng
   const pct = (w) => w && w.used != null ? Math.round(w.used * 100) + "%" : "?";
   const gm = ((S.gemini || {}).groups || []).find((x) => /gemini/i.test(x.name || ""));
+  const nAcct = ((S.gemini || {}).accounts || []).length;
   $("profSum").textContent = (a ? `— Claude ${a.name}: 5 giờ ${pct(a.five_hour)} · 7 ngày ${pct(a.seven_day)}${a.block ? " (chạm ngưỡng)" : ""}` : "—")
-    + (gm ? ` · Gemini: 5 giờ ${pct(gm.five_hour)} · tuần ${pct(gm.seven_day)}` : "")
+    + (gm ? ` · Gemini${nAcct > 1 ? ` (${nAcct} tài khoản)` : ""}: 5 giờ ${pct(gm.five_hour)} · tuần ${pct(gm.seven_day)}` : "")
     + ` · song song ${(S.parallel || {}).autofix || 1}`;
   $("inboxSum").textContent = S.inbox.length ? "— " + S.inbox[0].replace(/\*\*/g, "").slice(0, 70) : "";
 }
@@ -1850,18 +1868,138 @@ function renderAgents() {
   const p = S.parallel || {};
   if (!parDirty) { $("parAuto").value = p.autofix || 1; $("parQa").value = p.qa || 1; }
   $("parNow").textContent = `— đang chạy ${S.running_now || 0}/${p.autofix || 1} lượt autofix`;
-  const g = S.gemini || {}, groups = g.groups || [];
-  const main = groups.find((x) => /gemini/i.test(x.name || "")) || groups[0];
-  const others = groups.filter((x) => x !== main);
-  $("gemini").innerHTML = `
-    <div class="p-head"><span class="p-name">Gemini (agy)</span>
-      <span class="badge ${!main ? "" : main.five_hour && main.five_hour.used >= .9 || main.seven_day && main.seven_day.used >= .9 ? "crit" : "ok"}">${main ? "Gemini review + QA" : "chưa có số liệu"}</span>
-      <span class="p-dir" style="margin-left:auto">agy /usage</span></div>
-    ${main ? bar("5 giờ", main.five_hour) + bar("Tuần", main.seven_day) : ""}
-    ${others.map((o) => `<div class="g-group">${esc(o.name)} (trong agy)</div>${bar("5 giờ", o.five_hour)}${bar("Tuần", o.seven_day)}`).join("")}
-    ${g.error ? `<div class="p-note">${esc(g.error)}</div>` : `<div class="p-note muted">Cập nhật hạn mức: ${g.checked_at ? fmtTime(g.checked_at) : "chưa có"}${g.busy ? " · đang cập nhật…" : ""} · tự cập nhật 5 phút/lần</div>`}
-    <div class="p-actions"><button id="probeGemini" ${g.busy ? "disabled" : ""}>Cập nhật hạn mức</button></div>`;
-  $("probeGemini").onclick = () => { post({action: "probe_gemini"}); setTimeout(refresh, 6000); };
+  renderAgentSteps();
+  renderGeminiAccounts();
+}
+// ---- Agent theo bước: engine (Claude / Gemini) + mô hình + tự chuyển engine khi hết hạn mức -------------------------
+let stepsDirty = false, stepsHtml = "";
+function modelOptions(engine, cur, models, defLabel) {
+  const list = engine === "claude" ? (models.claude || []) : (models.gemini || []);
+  const opts = [];
+  if (engine === "gemini") opts.push(["", "Mặc định" + (defLabel ? ` (${defLabel})` : "")]);
+  list.forEach((m) => opts.push(m));
+  if (cur && !opts.some((o) => o[0] === cur)) opts.push([cur, cur + " (đã lưu)"]);
+  const grp = (re, label) => {
+    const items = opts.filter((o) => o[0] && re.test(o[0]));
+    return items.length ? `<optgroup label="${label}">${items.map((o) => `<option value="${esc(o[0])}" ${o[0] === cur ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</optgroup>` : "";
+  };
+  const plain = opts.filter((o) => !o[0] || engine === "claude");
+  if (engine === "claude") return plain.map((o) => `<option value="${esc(o[0])}" ${o[0] === cur ? "selected" : ""}>${esc(o[1])}</option>`).join("");
+  return plain.map((o) => `<option value="" ${!cur ? "selected" : ""}>${esc(o[1])}</option>`).join("")
+    + grp(/^gemini/, "Gemini") + grp(/^(claude|gpt)/, "Claude / GPT qua agy (tính vào hạn mức Google)")
+    + grp(/^(?!gemini|claude|gpt)/, "Khác");
+}
+function renderAgentSteps() {
+  const a = S.agents;
+  if (!a) { $("agentSteps").innerHTML = ""; return; }
+  if (stepsDirty || $("agentSteps").contains(document.activeElement)) return;
+  const d = a.defaults || {}, models = a.models || {};
+  const rows = a.labels.map(([key, label]) => {
+    const st = a.steps[key] || {};
+    const def = st.engine === "gemini" ? (key === "qa" ? d.qa_gemini || d.gemini : d.gemini) : "";
+    return `<tr data-step="${key}"><td>${esc(label)}</td>
+      <td><select data-f="engine"><option value="claude" ${st.engine === "claude" ? "selected" : ""}>Claude (gói)</option>
+        <option value="gemini" ${st.engine === "gemini" ? "selected" : ""}>Gemini (agy)</option></select></td>
+      <td><select data-f="model">${modelOptions(st.engine, st.model || "", models, def)}</select></td>
+      <td><label title="Engine đã chọn hết hạn mức / không còn gói (tài khoản) dùng được thì tự chạy bằng engine còn lại"><input type="checkbox" data-f="fallback" ${st.fallback ? "checked" : ""}> Tự chuyển engine</label></td></tr>`;
+  }).join("");
+  const html = `<span class="lf-title">Agent theo bước <span class="lf-sub">— chọn engine + mô hình cho từng bước; Claude dùng các gói bên dưới, Gemini dùng các tài khoản Google (agy), tự chọn tài khoản còn nhiều hạn mức nhất</span></span>
+    <table>${rows}</table>
+    <div class="as-actions"><button class="primary" id="saveSteps">Lưu</button>
+      <button class="link" id="refreshModels" title="Lấy lại danh sách mô hình bằng agy models">Làm mới danh sách mô hình</button>
+      <span class="lf-sub">${models.at ? "Mô hình agy cập nhật " + fmtTime(models.at) : "chưa lấy được danh sách mô hình agy"}${a.gemini_enabled ? "" : " · Gemini đang tắt (GEMINI_ENABLED) — bước chọn Gemini sẽ chạy bằng Claude"}</span></div>`;
+  if (html === stepsHtml) return;
+  stepsHtml = html;
+  $("agentSteps").innerHTML = html;
+  $("agentSteps").querySelectorAll("select, input").forEach((el) => el.onchange = () => {
+    stepsDirty = true;
+    if (el.dataset.f === "engine") {  // đổi engine → nạp lại danh sách mô hình của engine đó
+      const tr = el.closest("tr"), key = tr.dataset.step;
+      const def = el.value === "gemini" ? (key === "qa" ? d.qa_gemini || d.gemini : d.gemini) : "";
+      tr.querySelector('[data-f="model"]').innerHTML = modelOptions(el.value, "", models, def);
+    }
+  });
+  $("saveSteps").onclick = async () => {
+    const steps = {};
+    $("agentSteps").querySelectorAll("tr[data-step]").forEach((tr) => {
+      steps[tr.dataset.step] = {engine: tr.querySelector('[data-f="engine"]').value, model: tr.querySelector('[data-f="model"]').value,
+        fallback: tr.querySelector('[data-f="fallback"]').checked};
+    });
+    if (await post({action: "set_agent_steps", steps})) { stepsDirty = false; stepsHtml = ""; }
+  };
+  $("refreshModels").onclick = () => { post({action: "agy_models_refresh"}); setTimeout(() => { stepsHtml = ""; refresh(); }, 8000); };
+}
+// ---- Tài khoản Gemini (agy): hạn mức từng tài khoản, thêm / đăng nhập / đổi tên / xoá ------------------------------
+let gemHtml = "";
+function renderGeminiAccounts() {
+  const g = S.gemini || {};
+  if ($("gemini").contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+  if (g.disabled) {
+    $("gemini").innerHTML = `<div class="p-head"><span class="p-name">Gemini (agy)</span><span class="badge">đang tắt</span></div>
+      <div class="p-note muted">Bật bằng GEMINI_ENABLED=true trong .env</div>`;
+    gemHtml = ""; return;
+  }
+  const accts = g.accounts || [], logins = g.logins || [];
+  const hi = (gr) => gr && ((gr.five_hour && gr.five_hour.used >= .9) || (gr.seven_day && gr.seven_day.used >= .9));
+  const card = (a) => {
+    const lg = logins.find((x) => x.slug === a.slug);
+    const ex = (a.exhausted || []).map((e) => `hết hạn mức ${e.group === "claude" ? "Claude/GPT" : "Gemini"} tới ${fmtTime(e.until)}`);
+    return `<div class="g-acct" data-slug="${esc(a.slug)}">
+      <div class="p-head"><span class="p-name">${esc(a.name)}</span>
+        ${!a.login ? '<span class="badge crit">chưa đăng nhập</span>' : ex.length ? `<span class="badge warn">${esc(ex.join("; "))}</span>`
+          : (a.groups || []).some(hi) ? '<span class="badge crit">gần hết</span>' : a.groups && a.groups.length ? '<span class="badge ok">dùng được</span>' : '<span class="badge">chưa có số liệu</span>'}
+        <span class="p-dir" style="margin-left:auto">${a.default ? "tài khoản máy (keyring)" : "agy HOME riêng"}</span></div>
+      ${(a.groups || []).map((o) => `<div class="g-group">${esc(o.name)}</div>${bar("5 giờ", o.five_hour, .97)}${bar("Tuần", o.seven_day, .97)}`).join("")}
+      ${a.error && a.login ? `<div class="p-note">${esc(a.error)}</div>` : ""}
+      <div class="p-note muted">Cập nhật: ${a.checked_at ? fmtTime(a.checked_at) : "chưa có"}</div>
+      <div class="p-actions"><button data-g="probe">Cập nhật hạn mức</button>
+        <button data-g="relogin">${a.login ? "Đăng nhập lại" : "Đăng nhập"}</button>
+        ${a.default ? "" : '<button data-g="rename">Đổi tên</button><button class="danger" data-g="remove">Xoá</button>'}</div>
+      ${lg ? loginPanel(lg) : ""}</div>`;
+  };
+  const loginPanel = (lg) => `<div class="g-login" data-login="${esc(lg.slug)}">
+      ${lg.url ? `<div>1. Mở <a href="${esc(lg.url)}" target="_blank" rel="noopener noreferrer">link đăng nhập Google</a>, chọn đúng tài khoản Google của "${esc(lg.name)}", cho phép.</div>
+      <div>2. Trang antigravity.google hiện mã (authorization code): copy và dán vào đây.</div>
+      <input placeholder="Dán authorization code" autocomplete="off" data-code>
+      <div class="p-actions"><button class="primary" data-g="code">Xác nhận</button><button data-g="cancel">Huỷ</button>
+        <span class="lf-sub">${lg.state === "checking" ? "đang kiểm tra…" : ""}${lg.error ? esc(lg.error) : ""}</span></div>`
+        : `<div>Đang mở agy để lấy link đăng nhập… (${esc(lg.state)}) ${esc(lg.error || "")}</div><div class="p-actions"><button data-g="cancel">Huỷ</button></div>`}</div>`;
+  const pending = logins.filter((lg) => !accts.some((a) => a.slug === lg.slug));
+  const html = `<div class="p-head"><span class="p-name">Gemini (agy) — tài khoản Google</span>
+      <span class="badge">${accts.length} tài khoản</span>
+      <label class="switch" style="margin-left:auto" title="Dùng tài khoản agy đã đăng nhập sẵn trên máy (keyring)"><input type="checkbox" id="gemDefault" ${g.default_on !== false ? "checked" : ""}><span></span>Tài khoản máy</label></div>
+    ${accts.map(card).join("") || '<div class="p-note">Chưa có tài khoản Gemini nào dùng được</div>'}
+    ${pending.map((lg) => `<div class="g-acct" data-slug="${esc(lg.slug)}"><div class="p-head"><span class="p-name">${esc(lg.name)}</span><span class="badge">đang thêm</span></div>${loginPanel(lg)}</div>`).join("")}
+    <div class="g-add"><input id="gemNewName" placeholder="Tên tài khoản mới, vd Gmail phụ"><button id="gemAdd">Thêm tài khoản Google</button></div>
+    ${g.error ? `<div class="p-note">${esc(g.error)}</div>` : `<div class="p-note muted">${g.busy ? "đang cập nhật hạn mức… · " : ""}tự cập nhật 5 phút/lần · bước nào dùng Gemini thì chọn tài khoản còn nhiều hạn mức nhất, hết hạn mức thì tự đổi tài khoản</div>`}
+    <div class="p-actions"><button id="probeGemini" ${g.busy ? "disabled" : ""}>Cập nhật hạn mức tất cả</button></div>`;
+  if (html === gemHtml) return;
+  // Giữ mã đang dán dở khi dựng lại
+  const typed = {};
+  $("gemini").querySelectorAll("[data-login]").forEach((el) => { const i = el.querySelector("[data-code]"); if (i && i.value) typed[el.dataset.login] = i.value; });
+  gemHtml = html;
+  $("gemini").innerHTML = html;
+  $("gemini").querySelectorAll("[data-login]").forEach((el) => { const i = el.querySelector("[data-code]"); if (i && typed[el.dataset.login]) i.value = typed[el.dataset.login]; });
+  $("probeGemini").onclick = () => { post({action: "probe_gemini"}); setTimeout(refresh, 8000); };
+  $("gemDefault").onchange = (e) => post({action: "gemini_default", value: e.target.checked});
+  $("gemAdd").onclick = async () => {
+    const name = $("gemNewName").value.trim();
+    if (!name) { toast("Nhập tên tài khoản", true); return; }
+    if (await post({action: "gemini_add_start", name})) { $("gemNewName").value = ""; gemHtml = ""; }
+  };
+  $("gemini").querySelectorAll("[data-g]").forEach((b) => b.onclick = async () => {
+    const box = b.closest("[data-slug]"), slug = box && box.dataset.slug, kind = b.dataset.g;
+    if (kind === "probe") { post({action: "probe_gemini", slug}); setTimeout(refresh, 8000); }
+    else if (kind === "relogin") { if (await post({action: "gemini_relogin", slug})) gemHtml = ""; }
+    else if (kind === "rename") { const n = prompt("Tên mới", box.querySelector(".p-name").textContent); if (n) post({action: "gemini_rename", slug, new_name: n}); }
+    else if (kind === "remove") { if (confirm("Xoá tài khoản này và token đăng nhập của nó trên máy?")) post({action: "gemini_remove", slug}); }
+    else if (kind === "cancel") post({action: "gemini_add_cancel", slug});
+    else if (kind === "code") {
+      const code = box.querySelector("[data-code]").value.trim();
+      if (!code) { toast("Dán mã đăng nhập", true); return; }
+      if (await post({action: "gemini_add_code", slug, code})) gemHtml = "";
+    }
+  });
 }
 // Dấu "🤝 Claude hỗ trợ" cạnh mã ticket ở Cần xử lý, Chờ QA, OpenProject (cột Hoạt động: badge "🤝 Đang hỗ trợ") khi đang có
 // lượt Claude hỗ trợ chạy. Gắn sau mỗi lần vẽ lại danh sách và mỗi lần tải trạng thái.

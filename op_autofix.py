@@ -41,6 +41,7 @@ import op_watch  # noqa: E402  (dùng chung cấu hình + client OpenProject)
 import runstate  # noqa: E402
 import fix_checklist as FC  # noqa: E402  sửa theo loại lỗi + checklist biến thể (rút từ các lần reopen)
 import projects as P  # noqa: E402  nhiều dự án: mỗi ticket dùng repo / quy ước của dự án mình (theo tiền tố mã)
+import agents as AG  # noqa: E402  engine + mô hình theo bước (Claude / Gemini), nhiều tài khoản agy
 
 _CFG = {}  # cấu hình op-watch đầy đủ của tiến trình (main ghi) — để tra dự án của một ticket
 
@@ -1493,7 +1494,7 @@ def deliver_already_fixed(api, cfg, acfg, wp_id, display_id, wp, run_dir, fe_dir
             qa = "chuyển QA lỗi: %s" % ex
         return "Claude hỗ trợ đã kiểm tra · đã sửa sẵn (không commit mới, bỏ Gemini), comment + chuyển Resolved, " + qa
     verdict = ""
-    if acfg.get("gemini_enabled"):
+    if retest_enabled(acfg):
         log("%s: không có commit mới (đã sửa sẵn) — Gemini kiểm tra code hiện tại" % display_id)
         notify("[GEMINI TEST] %s" % display_id, "Đã sửa sẵn — Gemini kiểm tra code hiện tại: " + wp.get("subject", ""))
         verdict, gtext = gemini_review(acfg, run_dir, referenced_commits(report_text, dirs),
@@ -1522,7 +1523,7 @@ def deliver_already_fixed(api, cfg, acfg, wp_id, display_id, wp, run_dir, fe_dir
     lines += evidence_lines(api, wp_id, report_text, run_dir)
     comment_and_status(api, wp_id, lines, review_id)
     return "Gemini %s · đã sửa sẵn (không commit mới) → %s" % (
-        shown if acfg.get("gemini_enabled") else "tắt", "comment + chuyển UNREVIEWED" if review_id else "đã comment")
+        shown if retest_enabled(acfg) else "tắt", "comment + chuyển UNREVIEWED" if review_id else "đã comment")
 
 
 QA_RULES = os.path.join(envconf.autofix_root(), "qa-rules.md")
@@ -1842,10 +1843,13 @@ def gemini_fail_reason(out):
     return "Gemini không chạy được"
 
 
-def gemini_review(acfg, run_dir, items, note=""):
-    """Gemini xem lại bản sửa (chỉ đọc). Trả (kết luận, nội dung); kết luận rỗng nếu Gemini không chạy được — khi đó
-    nội dung bắt đầu bằng "Gemini không trả kết luận: <lý do>" (gemini_fail_reason)."""
-    parts = [GEMINI_PROMPT.replace("@@P@@", P.name(acfg)).format(run_dir=run_dir) + note]
+def retest_parts(acfg, run_dir, items, note="", engine="gemini"):
+    """Nội dung gửi bước test lại: prompt + ticket + báo cáo + build/test + đặc tả + diff."""
+    head = GEMINI_PROMPT.replace("@@P@@", P.name(acfg)).format(run_dir=run_dir) + note
+    if engine == "claude":
+        head = head.replace("tester độc lập (Gemini)", "tester độc lập (một phiên Claude riêng, không biết lượt sửa)") \
+            .replace("do một AI khác (Claude)", "do một AI khác (một phiên Claude khác)")
+    parts = [head]
     for title, path in (("TICKET", "ticket/ticket.md"), ("BÁO CÁO CỦA CLAUDE", "report.md"),
                         ("KẾT QUẢ BUILD / TEST TỰ ĐỘNG", "verify.log")):
         full = os.path.join(run_dir, path)
@@ -1860,7 +1864,89 @@ def gemini_review(acfg, run_dir, items, note=""):
     for label, repo_dir, commits in items:
         for commit in commits:
             parts += ["## " + label, run(["git", "show", commit], cwd=repo_dir, check=False)[:60000]]
-    out_path = os.path.join(run_dir, "gemini.md")
+    return parts
+
+
+def retest_enabled(acfg):
+    """Có bước test lại trước khi push: bật Gemini (như trước) hoặc đã chọn engine cho bước này trên trang."""
+    return bool(acfg.get("gemini_enabled") or (acfg.get("agent_steps") or {}).get("retest"))
+
+
+def gemini_review(acfg, run_dir, items, note=""):
+    """
+    Bước test lại bản sửa (chỉ đọc) theo engine đã chọn trên trang (Agent theo bước): Gemini (agy, xoay tài khoản còn
+    hạn mức) hoặc Claude (phiên riêng chỉ đọc). Engine chính không chạy được vì hết hạn mức / không có gói và bật dự
+    phòng → chạy bằng engine còn lại. Trả (kết luận, nội dung) như trước; kết luận rỗng thì nội dung bắt đầu bằng
+    "Gemini không trả kết luận: <lý do>" (gemini_failed_text đọc).
+    """
+    s = AG.step(acfg, "retest")
+    order = [s["engine"]] + ([AG.other(s["engine"])] if s["fallback"] else [])
+    verdict, text, notes = "", "", []
+    for i, engine in enumerate(order):
+        model = AG.model_for(acfg, "retest", engine)
+        if engine == "gemini":
+            if not acfg.get("gemini_enabled"):
+                notes.append("Gemini đang tắt")
+                continue
+            verdict, text, why = agy_review(acfg, run_dir, items, note, model)
+        else:
+            verdict, text, why = claude_review(acfg, run_dir, items, note, model)
+        if verdict:
+            if i:
+                text += "\n\n_(Engine chính không chạy được: %s — đã test lại bằng %s.)_" % ("; ".join(notes),
+                                                                                      engine.title())
+            break
+        notes.append(why or gemini_failed_text(text))
+        # Chỉ chuyển engine khi engine này không chạy được vì hạn mức / gói / tài khoản (lỗi khác thì giữ như cũ).
+        if not re.search(r"hạn mức|không có gói|tài khoản|chưa đăng nhập|vô hiệu|limit", notes[-1], re.I):
+            break
+    if not verdict and len(notes) > 1:
+        text = "Gemini không trả kết luận: %s\n\n%s" % ("; ".join(notes), text.split("\n", 1)[-1])
+    with open(os.path.join(run_dir, "gemini.md"), "w", encoding="utf-8") as f:
+        f.write(text)
+    return verdict, text
+
+
+def claude_review(acfg, run_dir, items, note="", model=""):
+    """Test lại bằng Claude (phiên mới, chỉ đọc). Trả (kết luận, nội dung, lý do không chạy)."""
+    parts = retest_parts(acfg, run_dir, items, note, engine="claude")
+    prompt = gemini_prompt_arg("\n".join(parts), [run_dir])
+    readable = [run_dir] + [r["path"] for r in R.repos(acfg)]
+    cmd = [acfg["claude"], "-p", prompt, "--permission-mode", "dontAsk", "--output-format", "json",
+           "--max-budget-usd", str(acfg["max_budget_usd"]), "--add-dir"] + readable + [
+        "--allowedTools", "Read", "Glob", "Grep", "--disallowedTools", "Edit", "Write", "Bash", "WebFetch",
+        "WebSearch", "NotebookEdit"]
+    if model:
+        cmd += ["--model", model]
+    sub = dict(acfg)
+    out, err = os.path.join(run_dir, "claude-retest.json"), os.path.join(run_dir, "claude-retest.err")
+    try:
+        _, prof = claude_oneshot(sub, cmd, out, err, prefer=acfg.get("_profile"), cwd=run_dir,
+                                 timeout=acfg["gemini_timeout"])
+    except RuntimeError as ex:
+        return "", "Gemini không trả kết luận: %s" % ex, str(ex)
+    except subprocess.TimeoutExpired:
+        return "", "Gemini không trả kết luận: Claude test lại quá thời gian", "Claude test lại quá thời gian"
+    text = ""
+    try:
+        with open(out, encoding="utf-8") as f:
+            data = json.load(f)
+        text = str(data.get("result") or "").strip()
+        if data.get("is_error") and re.search(r"limit", text, re.I):
+            return "", "Gemini không trả kết luận: Claude hết hạn mức (%s)" % prof["name"], "Claude hết hạn mức"
+    except (OSError, ValueError):
+        pass
+    m = re.search(r"KẾT LUẬN:\s*(KHÔNG ĐẠT|ĐẠT|CẦN XEM)", text[:500])
+    if not m:
+        return "", "Gemini không trả kết luận: Claude test lại không ra kết luận\n\n%s" % text[:3000], ""
+    return m.group(1), text + "\n\n_Test lại bằng Claude (%s%s)._" % (prof["name"], ", " + model if model else ""), ""
+
+
+def agy_review(acfg, run_dir, items, note="", model=""):
+    """Test lại bằng Gemini / mô hình khác qua agy (chỉ đọc), xoay tài khoản Google còn hạn mức.
+    Trả (kết luận, nội dung, lý do không chạy)."""
+    root = os.path.expanduser(acfg["root"])
+    parts = retest_parts(acfg, run_dir, items, note)
     # Worktree fe/ be/ không có .git riêng (dữ liệu git ở <repo gốc>/.git/worktrees/…) và node_modules là symlink về
     # repo gốc, nên phải cho đọc cả hai repo gốc, không chỉ thư mục lượt chạy. Worktree được kiểm tra lại sau khi
     # Gemini xong (worktree_snapshot), có thay đổi thì không push.
@@ -1871,14 +1957,26 @@ def gemini_review(acfg, run_dir, items, note=""):
     for attempt in range(2):
         # commands=False: agy đời Gemini 4 xin chạy lệnh NGOÀI sandbox ("unsandboxed(...)") → chạy nền bị từ chối, không ra
         # kết luận (SOAR-3139, 01/12). Chặn hẳn lệnh thì Gemini nhận lời từ chối, đọc file tiếp và vẫn kết luận.
-        cmd = gemini_cmd(acfg, prompt, readable, commands=False, timeout_s=timeout_s)
-        try:
-            res = subprocess.run(cmd, cwd=run_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 stdin=subprocess.DEVNULL, universal_newlines=True, errors="replace",
-                                 timeout=acfg["gemini_timeout"])
-            text, err = res.stdout.strip(), res.stderr.strip()
-        except (OSError, subprocess.TimeoutExpired) as ex:
-            text, err = "", str(ex)
+        cmd = gemini_cmd(acfg, prompt, readable, commands=False, timeout_s=timeout_s, model=model or None)
+
+        def runner(env, cmd=cmd):
+            try:
+                res = subprocess.run(cmd, cwd=run_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     stdin=subprocess.DEVNULL, universal_newlines=True, errors="replace",
+                                     timeout=acfg["gemini_timeout"], env=env)
+                pair = (res.stdout.strip(), res.stderr.strip())
+            except (OSError, subprocess.TimeoutExpired) as ex:
+                pair = ("", str(ex))
+            # Chỉ soi lỗi hạn mức / đăng nhập khi Gemini không ra kết luận (nội dung kết luận có thể nhắc "quota").
+            ok = re.search(r"KẾT LUẬN:\s*(KHÔNG ĐẠT|ĐẠT|CẦN XEM)", pair[0][:500])
+            return ("" if ok else pair[0][-3000:] + "\n" + pair[1]), pair
+        pair, acct, why = AG.run_agy(acfg, root, model or acfg.get("gemini_model") or "", runner)
+        if pair is None:
+            text = "Gemini không trả kết luận: %s" % why
+            return "", text, why
+        text, err = pair
+        if acct and acct.get("slug") != "default":
+            log("Gemini test lại bằng tài khoản %s" % acct["name"])
         # Bị từ chối quyền (đọc file ngoài các thư mục cho phép, xin chạy ngoài sandbox…) thì agy dừng hẳn: chạy lại
         # một lần, nhắc giới hạn. Chưa đăng nhập thì chạy lại cũng vô ích.
         if attempt or GEMINI_DENIED not in (text + err) or GEMINI_AUTH_RX.search(text + err):
@@ -1888,12 +1986,13 @@ def gemini_review(acfg, run_dir, items, note=""):
             "\n\nLƯU Ý: chỉ được đọc file trong các thư mục: %s. Không đọc file ở nơi khác, không ghi file, không "
             "chạy lệnh shell (chỉ dùng công cụ đọc file)." % ", ".join(readable))
     m = re.search(r"KẾT LUẬN:\s*(KHÔNG ĐẠT|ĐẠT|CẦN XEM)", text[:500])
+    why = ""
     if not m:
-        text = "Gemini không trả kết luận: %s\n\n```\n%s\n```\n\n%s" % (
-            gemini_fail_reason(text[-3000:] + "\n" + err), err[-1500:], text[:3000])
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(text)
-    return (m.group(1) if m else ""), text
+        why = gemini_fail_reason(text[-3000:] + "\n" + err)
+        text = "Gemini không trả kết luận: %s\n\n```\n%s\n```\n\n%s" % (why, err[-1500:], text[:3000])
+    elif model and model != acfg.get("gemini_model"):
+        text += "\n\n_Test lại bằng agy, mô hình %s._" % model
+    return (m.group(1) if m else ""), text, why
 
 
 def gemini_failed_text(text):
@@ -2022,15 +2121,17 @@ def claude_fix_verify(acfg, display_id, wp, run_dir, fe_dir, be_dir, err):
     """Kiểm tra tự động lỗi: Claude một lượt sửa trong worktree (commit). Trả ghi chú; "" nếu không chạy được."""
     root = os.path.expanduser(acfg["root"])
     prof, why = choose_profile(root, acfg, acfg.get("_profile"))
-    if prof is None:
+    if prof is None and acfg.get("_engine") != "gemini":
         return ""
-    use_profile(acfg, prof)
+    if prof:
+        use_profile(acfg, prof)
     prompt = VERIFY_FIX_PROMPT.format(bash_rules=BASH_RULES.format(run_dir=run_dir),
                                       display_id=display_id, subject=wp.get("subject", ""), err=err[:2000],
                                       run_dir=run_dir, **R.prompt_kwargs(acfg, run_dir))
     with open(os.path.join(run_dir, "verify-fix-prompt.md"), "w", encoding="utf-8") as f:
         f.write(prompt)
-    log("%s: kiểm tra tự động lỗi → Claude sửa (%s)" % (display_id, prof["name"]))
+    log("%s: kiểm tra tự động lỗi → %s sửa" % (display_id, "Gemini" if acfg.get("_engine") == "gemini"
+                                                 else "Claude (%s)" % prof["name"]))
     notify("[AUTOFIX SỬA KIỂM TRA] %s" % display_id, err[:200])
     run_claude(acfg, prompt, run_dir, fe_dir, be_dir, append=True)
     path = os.path.join(run_dir, "verify-fix.md")
@@ -2063,8 +2164,38 @@ def claude_cmd(acfg, prompt, run_dir, be_dir=None):
     return cmd
 
 
+GEMINI_FIX_NOTE = """
+
+## Bạn đang chạy bằng agy (Antigravity CLI), không phải Claude Code
+- Hướng dẫn ở trên viết cho Claude: Read / Glob / Grep = công cụ đọc file / tìm file / tìm chữ của bạn; Edit / Write =
+  công cụ sửa / ghi file; Bash = công cụ chạy lệnh. Quy tắc lệnh vẫn giữ nguyên: mỗi lần một lệnh đơn, git luôn
+  `git -C <worktree> …`, build `npm --prefix <worktree> run build|lint`, Maven `mvn -f …`; không `cd … && …`.
+- Chỉ ghi được trong {run_dir} (worktree nằm trong đó). Không push / fetch / pull / checkout / branch / reset, không
+  gọi mạng (bị chặn; tool tự push sau khi kiểm tra lại).
+- Commit: dòng cuối message ghi `Co-Authored-By: Gemini (Antigravity) <noreply@google.com>` thay cho dòng Claude.
+- BẮT BUỘC ghi {run_dir}/report.md đúng định dạng ở trên trước khi kết thúc.
+"""
+
+
+def run_gemini_code(acfg, prompt, run_dir, append=False):
+    """Bước sửa code (và các bước sửa phụ của lượt chạy) bằng agy chế độ ghi; nhật ký vào claude.jsonl dạng Claude.
+    Hết hạn mức ở mọi tài khoản → acfg["_gemini_blocked"] = lý do (vòng đổi engine của lượt chạy xử lý)."""
+    root = os.path.expanduser(acfg["root"])
+    model = acfg.get("_gemini_model") or AG.model_for(acfg, "fix", "gemini")
+    code, acct, why = AG.run_gemini_fix(
+        acfg, root, prompt + GEMINI_FIX_NOTE.format(run_dir=run_dir), run_dir, live_trees(acfg, run_dir),
+        [r["path"] for r in R.repos(acfg)], model, int(acfg.get("gemini_fix_timeout") or 3600), append=append,
+        extra_allow=R.allowed_bash(acfg), log=log, resume_note=RESUME_NOTE)
+    acfg["_gemini_account"] = acct["name"] if acct else ""
+    acfg["_gemini_blocked"] = why
+    return code
+
+
 def run_claude(acfg, prompt, run_dir, fe_dir=None, be_dir=None, append=False):
-    """Chạy Claude headless; thao tác ghi vào claude.jsonl (append cho lượt xem lại, --follow vẫn đọc được)."""
+    """Chạy Claude headless; thao tác ghi vào claude.jsonl (append cho lượt xem lại, --follow vẫn đọc được).
+    Lượt chạy đang dùng Gemini cho bước sửa code (acfg["_engine"] == "gemini") → chạy bằng agy."""
+    if acfg.get("_engine") == "gemini":
+        return run_gemini_code(acfg, prompt, run_dir, append=append)
     mode = "a" if append else "w"
     paths = [os.path.join(run_dir, "claude.jsonl"), os.path.join(run_dir, "claude.err")]
     starts = [os.path.getsize(x) if append and os.path.exists(x) else 0 for x in paths]
@@ -2381,7 +2512,7 @@ def _deliver(api, cfg, acfg, wp_id, display_id, wp, run_dir, fe_dir, be_dir, rep
         # Bản sửa do bước Claude hỗ trợ làm và đã có kết quả kiểm tra → không test lại bằng Gemini.
         log("%s: Claude hỗ trợ đã có kết quả — bỏ Gemini test lại" % display_id)
         notes.append("bỏ Gemini (Claude hỗ trợ đã kiểm tra)")
-    elif acfg.get("gemini_enabled"):
+    elif retest_enabled(acfg):
         log("%s: Gemini test lại" % display_id)
         notify("[GEMINI TEST] %s" % display_id, "Build/test đã qua — Gemini đang test lại bản sửa: " + subject)
         before = worktree_snapshot(dirs)
@@ -2774,6 +2905,13 @@ def save_profile_prefs(root, **fields):
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(path + ".tmp", path)
+
+
+def engine_label(acfg):
+    """Tên hiển thị engine / gói của lượt chạy (cột Gói trên trang theo dõi)."""
+    if acfg.get("_engine") == "gemini":
+        return "Gemini · %s" % (acfg.get("_gemini_model") or acfg.get("gemini_model") or "agy")
+    return acfg.get("_profile")
 
 
 def use_profile(acfg, prof):
@@ -4124,7 +4262,34 @@ def main():
         process_pending(api, cfg, acfg)
         global_lock = acquire_slot(root, acfg)
     prof, switch_note = choose_profile(root, acfg, args.profile)
-    if prof is None and not args.dry_run:
+    # Engine bước sửa code (trang theo dõi → Agent theo bước): Claude hoặc Gemini, dự phòng sang engine còn lại.
+    fix_step = AG.step(acfg, "fix")
+    if fix_step["engine"] == "claude" and fix_step["model"]:
+        acfg["model"] = fix_step["model"]
+    gem_model = AG.model_for(acfg, "fix", "gemini")
+
+    def gemini_free():
+        if not acfg.get("gemini_enabled"):
+            return None, "Gemini đang tắt"
+        return AG.pick_account(acfg, root, gem_model)
+    use_gemini = False
+    if fix_step["engine"] == "gemini" and not args.profile:
+        acct, why = gemini_free()
+        if acct:
+            use_gemini = True
+            switch_note = ""
+        elif fix_step["fallback"] and prof:
+            switch_note = "Gemini không dùng được (%s) → sửa bằng Claude %s" % (why, prof["name"])
+        else:
+            prof, switch_note = None, "Gemini: %s%s" % (why, "" if fix_step["fallback"] else " (tắt dự phòng)")
+    elif prof is None and fix_step["fallback"]:
+        acct, why = gemini_free()
+        if acct:
+            use_gemini = True
+            switch_note = "không có gói Claude dùng được (%s) → sửa bằng Gemini %s" % (switch_note, gem_model)
+    if use_gemini:
+        acfg["_engine"], acfg["_gemini_model"] = "gemini", gem_model
+    if prof is None and not use_gemini and not args.dry_run:
         msg = "hoãn: %s — chạy tay sau bằng --wp %s (hoặc chọn gói khác trên trang theo dõi)" % (switch_note, wp_id)
         log("%s: %s" % (display_id, msg))
         set_status(root, display_id, state="paused", verdict=msg)
@@ -4135,9 +4300,9 @@ def main():
 
     if prof:
         use_profile(acfg, prof)
-        if switch_note:
-            inbox(cfg, "**AUTOFIX ĐỔI GÓI** %s — %s" % (display_id, switch_note))
-            notify("[AUTOFIX ĐỔI GÓI] %s" % display_id, switch_note)
+    if switch_note and (prof or use_gemini):
+        inbox(cfg, "**AUTOFIX ĐỔI GÓI** %s — %s" % (display_id, switch_note))
+        notify("[AUTOFIX ĐỔI GÓI] %s" % display_id, switch_note)
     # --resume: lượt bị ngắt giữa chừng — dùng lại thư mục, worktree và prompt cũ (không tạo nhánh mới).
     resume_dir = os.path.join(root, os.path.basename(args.resume)) if args.resume else None
     if resume_dir and not (os.path.basename(resume_dir).startswith(display_id + "-")
@@ -4153,7 +4318,7 @@ def main():
     report = os.path.join(run_dir, "report.md")
     started = time.time()
     set_status(root, display_id, state="preparing", run_dir=run_dir, run_name=run_name, wp_id=wp_id,
-               profile=acfg.get("_profile"), started_at=datetime.now().isoformat(timespec="seconds"))
+               profile=engine_label(acfg), started_at=datetime.now().isoformat(timespec="seconds"))
     try:
         if resume_dir:
             log("%s: làm tiếp lượt bị ngắt %s" % (display_id, run_dir))
@@ -4210,8 +4375,8 @@ def main():
             code = 0
             dev_t0 = None
         else:
-            log("%s: chạy Claude (giới hạn %s USD)%s" % (display_id, acfg["max_budget_usd"],
-                                                       " — làm tiếp lượt bị ngắt" if resume_dir else ""))
+            log("%s: chạy %s (giới hạn %s USD)%s" % (display_id, engine_label(acfg), acfg["max_budget_usd"],
+                                                    " — làm tiếp lượt bị ngắt" if resume_dir else ""))
             inbox(cfg, "**AUTOFIX %s** %s — %s · xem: `op_autofix.py --follow %s`" % (
                 "LÀM TIẾP" if resume_dir else "ĐANG CHẠY", display_id, wp.get("subject", ""), display_id))
             notify("[AUTOFIX %s] %s" % ("LÀM TIẾP" if resume_dir else "ĐANG CHẠY", display_id), wp.get("subject", ""))
@@ -4226,10 +4391,13 @@ def main():
                             shutil.copyfileobj(src, dst)
                         os.remove(old)
             code = run_claude(acfg, prompt + (INTERRUPTED_NOTE if resume_dir else ""), run_dir, fe_dir, be_dir)
-        # Hết hạn mức giữa chừng: chạy tiếp trên cùng worktree bằng gói khác (mỗi gói tối đa một lần).
-        tried = [acfg["_profile"]]
+        # Hết hạn mức giữa chừng: chạy tiếp trên cùng worktree bằng gói khác (mỗi gói tối đa một lần), hết gói Claude
+        # thì sang Gemini và ngược lại (mỗi chiều một lần) nếu bước sửa code bật dự phòng.
+        tried = [acfg.get("_profile")]
 
         def blocked_now():  # gói vừa dùng: hết hạn mức / bị vô hiệu
+            if acfg.get("_engine") == "gemini":
+                return ("Gemini " + acfg["_gemini_blocked"]) if acfg.get("_gemini_blocked") else ""
             if hit_limit(os.path.join(run_dir, "claude.jsonl")):
                 return "hết hạn mức giữa chừng"
             if acfg["_profile"] in disabled_profiles(root):
@@ -4237,7 +4405,32 @@ def main():
             return ""
         while not os.path.exists(report) and blocked_now():
             what = blocked_now()
+            if acfg.get("_engine") == "gemini":
+                nxt, why = (choose_profile(root, acfg, exclude=[x for x in tried if x])
+                            if fix_step["fallback"] and not acfg.get("_from_gemini") else (None, "không dự phòng"))
+                if nxt is None:
+                    inbox(cfg, "**AUTOFIX HẾT HẠN MỨC** %s — %s, không còn gói Claude (%s)" % (display_id, what, why))
+                    break
+                msg = "%s → chạy tiếp bằng Claude %s" % (what, nxt["name"])
+                log("%s: %s" % (display_id, msg))
+                inbox(cfg, "**AUTOFIX ĐỔI GÓI** %s — %s" % (display_id, msg))
+                notify("[AUTOFIX ĐỔI GÓI] %s" % display_id, msg)
+                acfg["_engine"], acfg["_from_gemini"] = "claude", True
+                use_profile(acfg, nxt)
+                tried.append(nxt["name"])
+                set_status(root, display_id, profile=nxt["name"])
+                code = run_claude(acfg, prompt + RESUME_NOTE, run_dir, fe_dir, be_dir, append=True)
+                continue
             nxt, why = choose_profile(root, acfg, exclude=tried)
+            if nxt is None and fix_step["fallback"] and not acfg.get("_from_claude") and gemini_free()[0]:
+                msg = "%s %s, hết gói Claude → chạy tiếp bằng Gemini %s" % (acfg.get("_profile"), what, gem_model)
+                log("%s: %s" % (display_id, msg))
+                inbox(cfg, "**AUTOFIX ĐỔI GÓI** %s — %s" % (display_id, msg))
+                notify("[AUTOFIX ĐỔI GÓI] %s" % display_id, msg)
+                acfg.update(_engine="gemini", _gemini_model=gem_model, _from_claude=True, _gemini_blocked="")
+                set_status(root, display_id, profile=engine_label(acfg))
+                code = run_claude(acfg, prompt + RESUME_NOTE, run_dir, fe_dir, be_dir, append=True)
+                continue
             if nxt is None:
                 inbox(cfg, "**AUTOFIX %s** %s — %s %s, không còn gói khác (%s)" % (
                     "HẾT HẠN MỨC" if what.startswith("hết") else "GÓI BỊ VÔ HIỆU", display_id, acfg["_profile"], what, why))
@@ -4257,7 +4450,7 @@ def main():
             log("%s: kiểm tra đọc đặc tả lỗi: %s" % (display_id, ex))
         if dev_t0:
             log_time(api, acfg, wp_id, time.time() - dev_t0, "dev",
-                     "[Autofix] Claude sửa (%s%s)" % (run_name, ", làm tiếp lượt bị ngắt" if resume_dir else ""))
+                     "[Autofix] %s sửa (%s%s)" % ("Gemini" if acfg.get("_engine") == "gemini" else "Claude", run_name, ", làm tiếp lượt bị ngắt" if resume_dir else ""))
         verdict = "KHÔNG CÓ BÁO CÁO (Claude thoát mã %s, xem claude.jsonl / claude.err)" % code
         report_text = ""
         if os.path.exists(report):
