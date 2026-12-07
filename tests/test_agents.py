@@ -111,6 +111,17 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(AG.pick_account(self.acfg, self.root, "claude-sonnet-5-5-low", fresh=False)[0]["slug"],
                          "default")
 
+    def test_stale_logged_out_is_rechecked(self):
+        a, b = AG.accounts(self.acfg)
+        old = usage(login=False)
+        old["at"] = time.time() - 600
+        self.save(a, old)
+        self.save(b, usage(login=False))  # vừa đánh dấu: chưa hỏi lại
+        with mock.patch.object(AG, "probe", return_value=usage()) as pr:
+            acct, _ = AG.pick_account(self.acfg, self.root, "gemini-4-neon-low", fresh=False)
+        self.assertEqual(acct["slug"], "default")
+        self.assertEqual(pr.call_count, 1)
+
     def test_run_agy_rotates_on_quota(self):
         a, b = AG.accounts(self.acfg)
         self.save(a, usage(gem=0.1))

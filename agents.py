@@ -32,6 +32,9 @@ HOMES_DIR = os.path.expanduser("~/.config/op-watch/agy-homes")
 # Dùng quá mức này của cửa sổ 5 giờ / 7 ngày thì coi tài khoản đã hết, chọn tài khoản khác.
 FULL_AT = 0.97
 USAGE_TTL = 900          # hạn mức cũ hơn (giây) thì hỏi lại trước khi chọn tài khoản
+# Dấu "chưa đăng nhập" cũ hơn mức này thì hỏi lại (agy báo cần đăng nhập cả khi mất mạng / DNS lỗi lúc làm mới token —
+# 07/12 12:40 SOAR-3215: một lần lỗi mạng làm mọi lượt QA sau đó bị chặn).
+RELOGIN_CHECK = 300
 MODELS_TTL = 86400
 QUOTA_RX = re.compile(r"quota|rate.?limit|RESOURCE_EXHAUSTED|Too Many Requests|exhausted|usage limit", re.I)
 AUTH_RX = re.compile(r"Authentication required|not logged in|not signed in|UNAUTHENTICATED|login required|"
@@ -268,7 +271,8 @@ def account_block(acfg, root, acct, model, fresh=True):
     if ex:
         return "%s hết hạn mức tới %s" % (acct["name"], time.strftime("%d/%m %H:%M", time.localtime(ex["until"])))
     usage = load_usage(root, acct)
-    if fresh and time.time() - (usage.get("at") or 0) > USAGE_TTL:
+    age = time.time() - (usage.get("at") or 0)
+    if (fresh and age > USAGE_TTL) or (not usage.get("login", True) and age > RELOGIN_CHECK):
         usage = probe(acfg, root, acct, timeout=60)
     if not usage.get("login", True):
         return "%s chưa đăng nhập" % acct["name"]

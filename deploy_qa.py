@@ -994,7 +994,8 @@ def gemini_qa(acfg, dcfg, qa_dir, display_id, deployed, guard=None):
             if acct is None:
                 diag.append({"attempt": attempt, "error": "không còn tài khoản Gemini: %s" % why})
                 answer = {"done": True, "verdict": "KHÔNG TỰ TEST ĐƯỢC",
-                          "result": "Gemini hết hạn mức / chưa đăng nhập ở mọi tài khoản: %s" % why}
+                          # "Gemini lỗi…" = lỗi công cụ QA (QA lại lượt sau), không phải lỗi ticket → không giao Claude.
+                          "result": "Gemini lỗi: không còn tài khoản Gemini dùng được (%s)" % why}
                 break
             try:
                 res = subprocess.run(cmd, cwd=qa_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
