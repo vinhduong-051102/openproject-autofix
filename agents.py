@@ -21,6 +21,8 @@ import time
 
 STEPS = (("fix", "Sửa code"), ("retest", "Test lại bản sửa (trước khi push)"), ("qa", "QA trên server test"))
 ENGINES = ("claude", "gemini")
+# Mức suy luận của Claude (claude --effort); "" = mặc định của CLI. Gemini: mức nằm trong tên mô hình (-low…-xhigh).
+CLAUDE_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 CLAUDE_MODELS = (("", "Mặc định của gói"), ("opus", "Opus (mới nhất)"), ("sonnet", "Sonnet (mới nhất)"),
                  ("haiku", "Haiku (mới nhất)"), ("claude-fable-5-2", "Claude Fable 5.2"),
                  ("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
@@ -42,20 +44,22 @@ def steps(acfg, dcfg=None):
     dcfg = dcfg or {}
     gem = bool(acfg.get("gemini_enabled"))
     base = {
-        "fix": {"engine": "claude", "model": acfg.get("model") or "", "fallback": True},
+        "fix": {"engine": "claude", "model": acfg.get("model") or "", "effort": acfg.get("effort") or "",
+                "fallback": True},
         "retest": {"engine": "gemini" if gem else "claude",
-                   "model": (acfg.get("gemini_model") or "") if gem else "", "fallback": True},
+                   "model": (acfg.get("gemini_model") or "") if gem else "", "effort": "", "fallback": True},
         "qa": {"engine": dcfg.get("qa_engine") or "gemini",
-               "model": dcfg.get("qa_model") or "", "fallback": True},
+               "model": dcfg.get("qa_model") or "", "effort": "", "fallback": True},
     }
     saved = acfg.get("agent_steps") or {}
     out = {}
     for key, _ in STEPS:
         s = dict(base[key])
-        s.update({k: v for k, v in (saved.get(key) or {}).items() if k in ("engine", "model", "fallback")})
+        s.update({k: v for k, v in (saved.get(key) or {}).items() if k in ("engine", "model", "effort", "fallback")})
         if s["engine"] not in ENGINES:
             s["engine"] = base[key]["engine"]
         s["model"] = str(s.get("model") or "")
+        s["effort"] = s.get("effort") if s.get("effort") in CLAUDE_EFFORTS else ""
         s["fallback"] = bool(s.get("fallback", True))
         out[key] = s
     return out
@@ -63,6 +67,12 @@ def steps(acfg, dcfg=None):
 
 def step(acfg, key, dcfg=None):
     return steps(acfg, dcfg)[key]
+
+
+def effort_for(acfg, key, engine, dcfg=None):
+    """--effort cho Claude ở bước này ("" = mặc định). Chỉ khi engine chính của bước là Claude."""
+    s = step(acfg, key, dcfg)
+    return s["effort"] if engine == "claude" and s["engine"] == "claude" else ""
 
 
 def other(engine):
@@ -93,7 +103,11 @@ def validate_steps(data):
         model = str(s.get("model") or "").strip()
         if model and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,80}$", model):
             raise ValueError("tên mô hình không hợp lệ: %s" % model)
-        out[key] = {"engine": engine, "model": model, "fallback": bool(s.get("fallback", True))}
+        effort = str(s.get("effort") or "")
+        if effort not in CLAUDE_EFFORTS:
+            raise ValueError("mức suy luận không hợp lệ: %s" % effort)
+        out[key] = {"engine": engine, "model": model, "effort": effort if engine == "claude" else "",
+                    "fallback": bool(s.get("fallback", True))}
     return out
 
 

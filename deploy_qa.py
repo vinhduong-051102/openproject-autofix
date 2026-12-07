@@ -1168,6 +1168,8 @@ def apply_qa_step(acfg, dcfg):
         return
     s = AG.step(acfg, "qa", dcfg)
     dcfg["qa_engine"] = s["engine"]
+    if s["engine"] == "claude" and s["effort"]:
+        dcfg["qa_claude_effort"] = s["effort"]
     if s["model"]:
         if s["engine"] == "gemini":
             dcfg["qa_model"] = s["model"]
@@ -3495,6 +3497,8 @@ def _qa_ticket(api, cfg, acfg, dcfg, me_id, display_id, commits, deployed, guard
               ["--disallowedTools"] + af.DISALLOWED_TOOLS
         if dcfg.get("qa_claude_model") or acfg.get("model"):
             cmd += ["--model", dcfg.get("qa_claude_model") or acfg["model"]]
+        if dcfg.get("qa_claude_effort"):
+            cmd += ["--effort", dcfg["qa_claude_effort"]]
         try:  # gói bị vô hiệu → tự chạy lại bằng gói khác
             af.claude_oneshot(acfg, cmd, os.path.join(qa_dir, "claude.jsonl"), os.path.join(qa_dir, "claude.err"),
                               prefer=acfg.get("_profile"), cwd=qa_dir)

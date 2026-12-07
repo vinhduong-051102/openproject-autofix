@@ -28,7 +28,7 @@ class StepsTest(unittest.TestCase):
     def test_defaults_follow_old_keys(self):
         st = AG.steps({"model": "opus", "gemini_enabled": True, "gemini_model": "gemini-4-hydrogen-high"},
                       {"qa_engine": "gemini", "qa_model": "gemini-4-hydrogen-medium"})
-        self.assertEqual(st["fix"], {"engine": "claude", "model": "opus", "fallback": True})
+        self.assertEqual(st["fix"], {"engine": "claude", "model": "opus", "effort": "", "fallback": True})
         self.assertEqual(st["retest"]["engine"], "gemini")
         self.assertEqual(st["retest"]["model"], "gemini-4-hydrogen-high")
         self.assertEqual(st["qa"]["model"], "gemini-4-hydrogen-medium")
@@ -38,7 +38,7 @@ class StepsTest(unittest.TestCase):
 
     def test_saved_override(self):
         st = AG.steps({"agent_steps": {"fix": {"engine": "gemini", "model": "claude-opus-5-5-high", "fallback": False}}})
-        self.assertEqual(st["fix"], {"engine": "gemini", "model": "claude-opus-5-5-high", "fallback": False})
+        self.assertEqual(st["fix"], {"engine": "gemini", "model": "claude-opus-5-5-high", "effort": "", "fallback": False})
 
     def test_model_for_fallback_engine_uses_engine_default(self):
         acfg = {"model": "sonnet", "gemini_model": "gemini-x",
@@ -54,7 +54,17 @@ class StepsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             AG.validate_steps({"deploy": {"engine": "claude"}})
         self.assertEqual(AG.validate_steps({"qa": {"engine": "gemini", "model": "gemini-4-neon-low", "fallback": 0}}),
-                         {"qa": {"engine": "gemini", "model": "gemini-4-neon-low", "fallback": False}})
+                         {"qa": {"engine": "gemini", "model": "gemini-4-neon-low", "effort": "", "fallback": False}})
+        self.assertEqual(AG.validate_steps({"fix": {"engine": "claude", "model": "opus", "effort": "xhigh"}})["fix"]["effort"],
+                         "xhigh")
+        with self.assertRaises(ValueError):
+            AG.validate_steps({"fix": {"engine": "claude", "effort": "ultra"}})
+
+    def test_effort_only_for_claude_primary(self):
+        acfg = {"agent_steps": {"retest": {"engine": "claude", "effort": "high"},
+                                "qa": {"engine": "gemini", "effort": "high"}}}
+        self.assertEqual(AG.effort_for(acfg, "retest", "claude"), "high")
+        self.assertEqual(AG.effort_for(acfg, "qa", "claude"), "")
 
 
 class AccountsTest(unittest.TestCase):

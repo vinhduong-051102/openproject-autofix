@@ -1918,6 +1918,8 @@ def claude_review(acfg, run_dir, items, note="", model=""):
         "WebSearch", "NotebookEdit"]
     if model:
         cmd += ["--model", model]
+    if AG.effort_for(acfg, "retest", "claude"):
+        cmd += ["--effort", AG.effort_for(acfg, "retest", "claude")]
     sub = dict(acfg)
     out, err = os.path.join(run_dir, "claude-retest.json"), os.path.join(run_dir, "claude-retest.err")
     try:
@@ -2161,6 +2163,8 @@ def claude_cmd(acfg, prompt, run_dir, be_dir=None):
             "Bash(python3 %s *)" % SOAR_API, "Bash(python3 %s *)" % UI_CHECK]
     if acfg.get("model"):
         cmd += ["--model", acfg["model"]]
+    if acfg.get("effort"):
+        cmd += ["--effort", acfg["effort"]]
     return cmd
 
 
@@ -4266,6 +4270,8 @@ def main():
     fix_step = AG.step(acfg, "fix")
     if fix_step["engine"] == "claude" and fix_step["model"]:
         acfg["model"] = fix_step["model"]
+    if fix_step["engine"] == "claude" and fix_step["effort"]:
+        acfg["effort"] = fix_step["effort"]
     gem_model = AG.model_for(acfg, "fix", "gemini")
 
     def gemini_free():

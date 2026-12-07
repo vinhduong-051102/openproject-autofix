@@ -387,10 +387,17 @@ section.fold.closed > :not(h2) { display: none !important; }
 .agent-steps .lf-title { font-weight: 600; color: var(--text); display: block; margin-bottom: 8px; }
 .agent-steps .lf-sub { font-weight: 400; color: var(--text-3); font-size: 12px; }
 .agent-steps table { border-collapse: collapse; width: 100%; }
-.agent-steps td { padding: 4px 8px 4px 0; vertical-align: middle; white-space: nowrap; }
+.agent-steps td { padding: 5px 8px 5px 0; vertical-align: middle; white-space: nowrap; }
 .agent-steps td:first-child { color: var(--text); white-space: nowrap; }
 .agent-steps select { max-width: 100%; }
+.agent-steps [data-f="model"] { width: 168px; }
+.agent-steps .tbl { overflow-x: auto; }
 .agent-steps .as-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.agent-steps .effort { display: flex; align-items: center; gap: 6px; }
+.agent-steps .effort input[type=range] { width: 90px; accent-color: var(--accent, #6ea8fe); padding: 0; border: 0; background: none; }
+.agent-steps .effort .ef-val { min-width: 52px; font-size: 12px; color: var(--text); }
+.agent-steps .effort.off { opacity: .45; }
+.agent-steps th { text-align: left; font-weight: 400; font-size: 12px; color: var(--text-3); padding: 0 8px 4px 0; }
 .g-acct { border-top: 1px dashed var(--border); padding-top: 8px; margin-top: 8px; }
 .g-acct:first-of-type { border-top: 0; margin-top: 4px; }
 .g-acct .p-head { gap: 8px; }
@@ -1873,60 +1880,118 @@ function renderAgents() {
 }
 // ---- Agent theo bước: engine (Claude / Gemini) + mô hình + tự chuyển engine khi hết hạn mức -------------------------
 let stepsDirty = false, stepsHtml = "";
-function modelOptions(engine, cur, models, defLabel) {
-  const list = engine === "claude" ? (models.claude || []) : (models.gemini || []);
-  const opts = [];
-  if (engine === "gemini") opts.push(["", "Mặc định" + (defLabel ? ` (${defLabel})` : "")]);
-  list.forEach((m) => opts.push(m));
-  if (cur && !opts.some((o) => o[0] === cur)) opts.push([cur, cur + " (đã lưu)"]);
+const EF_ORDER = ["low", "medium", "high", "xhigh"];
+const EF_LABEL = {"": "Mặc định", low: "Thấp", medium: "Vừa", high: "Cao", xhigh: "Rất cao", max: "Tối đa"};
+const CLAUDE_EFFORTS = ["", "low", "medium", "high", "xhigh", "max"];
+// Mô hình agy theo nhóm: gemini-4-neon-{low,…} → một mục "Gemini 4 Neon" + các mức suy luận (kéo thanh để chọn).
+function agyBases(models) {
+  const map = new Map();
+  (models.gemini || []).forEach(([id, label]) => {
+    const m = id.match(/^(.*)-(low|medium|high|xhigh)$/), base = m ? m[1] : id;
+    if (!map.has(base)) map.set(base, {base, label: String(label || id).replace(/\s*\((low|medium|high|xhigh)\)\s*$/i, ""), levels: []});
+    if (m) map.get(base).levels.push(m[2]);
+  });
+  map.forEach((v) => v.levels.sort((a, b) => EF_ORDER.indexOf(a) - EF_ORDER.indexOf(b)));
+  return map;
+}
+function splitModel(engine, model) {  // gemini: id đầy đủ → [nhóm, mức]
+  if (engine !== "gemini" || !model) return [model || "", ""];
+  const m = model.match(/^(.*)-(low|medium|high|xhigh)$/);
+  return m ? [m[1], m[2]] : [model, ""];
+}
+function baseOptions(engine, base, models, defLabel) {
+  const opt = (v, l) => `<option value="${esc(v)}" ${v === base ? "selected" : ""}>${esc(l)}</option>`;
+  if (engine === "claude") {
+    const list = (models.claude || []).slice();
+    if (base && !list.some((m) => m[0] === base)) list.push([base, base + " (đã lưu)"]);
+    return list.map((m) => opt(m[0], m[1])).join("");
+  }
+  const bases = [...agyBases(models).values()];
+  if (base && !bases.some((b) => b.base === base)) bases.push({base, label: base + " (đã lưu)", levels: []});
   const grp = (re, label) => {
-    const items = opts.filter((o) => o[0] && re.test(o[0]));
-    return items.length ? `<optgroup label="${label}">${items.map((o) => `<option value="${esc(o[0])}" ${o[0] === cur ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</optgroup>` : "";
+    const items = bases.filter((b) => re.test(b.base));
+    return items.length ? `<optgroup label="${label}">${items.map((b) => opt(b.base, b.label)).join("")}</optgroup>` : "";
   };
-  const plain = opts.filter((o) => !o[0] || engine === "claude");
-  if (engine === "claude") return plain.map((o) => `<option value="${esc(o[0])}" ${o[0] === cur ? "selected" : ""}>${esc(o[1])}</option>`).join("");
-  return plain.map((o) => `<option value="" ${!cur ? "selected" : ""}>${esc(o[1])}</option>`).join("")
-    + grp(/^gemini/, "Gemini") + grp(/^(claude|gpt)/, "Claude / GPT qua agy (tính vào hạn mức Google)")
-    + grp(/^(?!gemini|claude|gpt)/, "Khác");
+  return opt("", "Mặc định" + (defLabel ? ` (${defLabel})` : "")) + grp(/^gemini/, "Gemini")
+    + grp(/^(claude|gpt)/, "Claude / GPT qua agy (tính vào hạn mức Google)") + grp(/^(?!gemini|claude|gpt)/, "Khác");
+}
+function effortLevels(engine, base, models) {
+  if (engine === "claude") return CLAUDE_EFFORTS;
+  const b = base && agyBases(models).get(base);
+  return b ? b.levels : [];
+}
+// Thanh kéo mức suy luận của một dòng: Gemini = hậu tố của mô hình, Claude = --effort.
+function setEffort(tr, engine, base, level, models) {
+  const levels = effortLevels(engine, base, models), box = tr.querySelector(".effort");
+  const r = box.querySelector("input"), out = box.querySelector(".ef-val");
+  box.classList.toggle("off", levels.length < 2);
+  r.disabled = levels.length < 2;
+  r.max = Math.max(0, levels.length - 1);
+  let i = levels.indexOf(level);
+  if (i < 0) i = engine === "gemini" ? Math.max(0, levels.indexOf("high")) : 0;  // Gemini mặc định mức Cao
+  r.value = i;
+  r._levels = levels;
+  const show = () => { const lv = levels[+r.value]; out.textContent = levels.length < 2 ? (levels[0] ? EF_LABEL[levels[0]] : "—") : EF_LABEL[lv] || lv; };
+  r.oninput = () => { show(); stepsDirty = true; };
+  show();
+  r.title = levels.length < 2 ? "Mô hình này không có mức suy luận để chọn" : levels.map((l) => EF_LABEL[l] || l).join(" → ");
+}
+function rowValue(tr) {
+  const engine = tr.querySelector('[data-f="engine"]').value, base = tr.querySelector('[data-f="model"]').value;
+  const r = tr.querySelector(".effort input"), lv = (r._levels || [])[+r.value] || "";
+  if (engine === "gemini") return {engine, model: base && lv ? `${base}-${lv}` : base, effort: "",
+    fallback: tr.querySelector('[data-f="fallback"]').checked};
+  return {engine, model: base, effort: lv, fallback: tr.querySelector('[data-f="fallback"]').checked};
 }
 function renderAgentSteps() {
   const a = S.agents;
   if (!a) { $("agentSteps").innerHTML = ""; return; }
+  // Đang chọn / đang kéo / đã sửa chưa lưu: không dựng lại (dựng lại làm đóng danh sách chọn đang mở).
   if (stepsDirty || $("agentSteps").contains(document.activeElement)) return;
   const d = a.defaults || {}, models = a.models || {};
+  const defOf = (key, engine) => engine === "gemini" ? (key === "qa" ? d.qa_gemini || d.gemini : d.gemini) : "";
   const rows = a.labels.map(([key, label]) => {
     const st = a.steps[key] || {};
-    const def = st.engine === "gemini" ? (key === "qa" ? d.qa_gemini || d.gemini : d.gemini) : "";
-    return `<tr data-step="${key}"><td>${esc(label)}</td>
+    const [base] = splitModel(st.engine, st.model || "");
+    return `<tr data-step="${key}"><td>${esc(label)}<br><label class="lf-sub" title="Engine đã chọn hết hạn mức / không còn gói (tài khoản) dùng được thì tự chạy bằng engine còn lại"><input type="checkbox" data-f="fallback" ${st.fallback ? "checked" : ""}> Tự chuyển engine khi hết hạn mức</label></td>
       <td><select data-f="engine"><option value="claude" ${st.engine === "claude" ? "selected" : ""}>Claude (gói)</option>
         <option value="gemini" ${st.engine === "gemini" ? "selected" : ""}>Gemini (agy)</option></select></td>
-      <td><select data-f="model">${modelOptions(st.engine, st.model || "", models, def)}</select></td>
-      <td><label title="Engine đã chọn hết hạn mức / không còn gói (tài khoản) dùng được thì tự chạy bằng engine còn lại"><input type="checkbox" data-f="fallback" ${st.fallback ? "checked" : ""}> Tự chuyển engine</label></td></tr>`;
+      <td><select data-f="model">${baseOptions(st.engine, base, models, defOf(key, st.engine))}</select></td>
+      <td><div class="effort"><input type="range" min="0" max="0" step="1" value="0"><span class="ef-val"></span></div></td></tr>`;
   }).join("");
-  const html = `<span class="lf-title">Agent theo bước <span class="lf-sub">— chọn engine + mô hình cho từng bước; Claude dùng các gói bên dưới, Gemini dùng các tài khoản Google (agy), tự chọn tài khoản còn nhiều hạn mức nhất</span></span>
-    <table>${rows}</table>
+  const html = `<span class="lf-title">Agent theo bước <span class="lf-sub">— chọn engine, mô hình và kéo mức suy luận cho từng bước; Claude dùng các gói bên dưới, Gemini dùng các tài khoản Google (agy), tự chọn tài khoản còn nhiều hạn mức nhất</span></span>
+    <div class="tbl"><table><tr><th>Bước</th><th>Engine</th><th>Mô hình</th><th>Mức suy luận</th></tr>${rows}</table></div>
     <div class="as-actions"><button class="primary" id="saveSteps">Lưu</button>
+      <button id="resetSteps" hidden>Bỏ thay đổi</button>
       <button class="link" id="refreshModels" title="Lấy lại danh sách mô hình bằng agy models">Làm mới danh sách mô hình</button>
       <span class="lf-sub">${models.at ? "Mô hình agy cập nhật " + fmtTime(models.at) : "chưa lấy được danh sách mô hình agy"}${a.gemini_enabled ? "" : " · Gemini đang tắt (GEMINI_ENABLED) — bước chọn Gemini sẽ chạy bằng Claude"}</span></div>`;
-  if (html === stepsHtml) return;
-  stepsHtml = html;
+  const sig = html + JSON.stringify(a.steps);
+  if (sig === stepsHtml) return;
+  stepsHtml = sig;
   $("agentSteps").innerHTML = html;
-  $("agentSteps").querySelectorAll("select, input").forEach((el) => el.onchange = () => {
-    stepsDirty = true;
-    if (el.dataset.f === "engine") {  // đổi engine → nạp lại danh sách mô hình của engine đó
-      const tr = el.closest("tr"), key = tr.dataset.step;
-      const def = el.value === "gemini" ? (key === "qa" ? d.qa_gemini || d.gemini : d.gemini) : "";
-      tr.querySelector('[data-f="model"]').innerHTML = modelOptions(el.value, "", models, def);
-    }
+  const dirty = () => { stepsDirty = true; $("resetSteps").hidden = false; };
+  $("agentSteps").querySelectorAll("tr[data-step]").forEach((tr) => {
+    const key = tr.dataset.step, st = a.steps[key] || {};
+    const [base, lv] = splitModel(st.engine, st.model || "");
+    setEffort(tr, st.engine, base, st.engine === "claude" ? st.effort || "" : lv, models);
+    const eng = tr.querySelector('[data-f="engine"]'), mod = tr.querySelector('[data-f="model"]');
+    eng.onchange = () => {  // đổi engine → nạp lại danh sách mô hình + mức suy luận của engine đó
+      mod.innerHTML = baseOptions(eng.value, "", models, defOf(key, eng.value));
+      setEffort(tr, eng.value, mod.value, "", models); dirty(); eng.blur();
+    };
+    mod.onchange = () => {
+      const r = tr.querySelector(".effort input"), cur = (r._levels || [])[+r.value] || "";
+      setEffort(tr, eng.value, mod.value, cur, models); dirty(); mod.blur();
+    };
+    tr.querySelector('[data-f="fallback"]').onchange = dirty;
+    tr.querySelector(".effort input").addEventListener("change", (e) => { dirty(); e.target.blur(); });
   });
   $("saveSteps").onclick = async () => {
     const steps = {};
-    $("agentSteps").querySelectorAll("tr[data-step]").forEach((tr) => {
-      steps[tr.dataset.step] = {engine: tr.querySelector('[data-f="engine"]').value, model: tr.querySelector('[data-f="model"]').value,
-        fallback: tr.querySelector('[data-f="fallback"]').checked};
-    });
-    if (await post({action: "set_agent_steps", steps})) { stepsDirty = false; stepsHtml = ""; }
+    $("agentSteps").querySelectorAll("tr[data-step]").forEach((tr) => { steps[tr.dataset.step] = rowValue(tr); });
+    if (await post({action: "set_agent_steps", steps})) { document.activeElement.blur(); stepsDirty = false; stepsHtml = ""; renderAgentSteps(); }
   };
+  $("resetSteps").onclick = (e) => { e.target.blur(); stepsDirty = false; stepsHtml = ""; renderAgentSteps(); };
   $("refreshModels").onclick = () => { post({action: "agy_models_refresh"}); setTimeout(() => { stepsHtml = ""; refresh(); }, 8000); };
 }
 // ---- Tài khoản Gemini (agy): hạn mức từng tài khoản, thêm / đăng nhập / đổi tên / xoá ------------------------------
@@ -2216,7 +2281,9 @@ async function refresh() {
     S = await (await fetch("/api/state")).json();
     if (projList().length > 1 && $("opProj").hidden) { opProjects(); OP.page = 1; loadOP(); }  // có nhiều dự án: hiện ô chọn dự án ở tab OpenProject
     $("updated").textContent = "Cập nhật " + new Date().toLocaleTimeString("vi-VN");
-    renderChips(); renderAgents(); renderProfiles(); renderSummaries(); renderPending(); renderReview(); renderActs(); renderQaIssues(); renderInbox();
+    renderChips();
+    if (!$("agentSteps").contains(document.activeElement)) { renderAgents(); renderProfiles(); renderSummaries(); }
+    renderPending(); renderReview(); renderActs(); renderQaIssues(); renderInbox();
     renderTodo();
     markAssist(); markRunBtns(); notifyPicks();
     if (sel && selKind === "run" && !$("runModal").hidden) renderPicks(sel);

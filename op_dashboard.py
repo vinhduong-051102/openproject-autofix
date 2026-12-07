@@ -578,7 +578,8 @@ def gemini_action(kind, body):
         save_autofix(agent_steps=saved)
         labels = dict(AG.STEPS)
         return "Đã lưu: " + "; ".join("%s → %s%s%s" % (labels[k], v["engine"].title(),
-                                                      " " + v["model"] if v["model"] else "",
+                                                      (" " + v["model"] if v["model"] else "") +
+                                                      (" · suy luận " + v["effort"] if v["effort"] else ""),
                                                       "" if v["fallback"] else " (không dự phòng)")
                                       for k, v in steps.items())
     if kind == "agy_models_refresh":
