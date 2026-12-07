@@ -1336,10 +1336,12 @@ def deploy_custom(acfg, dcfg, repo, root, logf):
 
 def sh(cmd, cwd=None, logf=None, env=None, timeout=3600):
     """Chạy lệnh, ghi vào log; lỗi → RuntimeError kèm đuôi output."""
+    t0 = time.time()
     res = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
                          env=env, timeout=timeout, stdin=subprocess.DEVNULL)
     if logf:
-        logf.write("\n$ %s\n%s" % (" ".join(cmd) if isinstance(cmd, list) else cmd, res.stdout))
+        logf.write("\n$ %s\n%s# [%s, %.1fs]\n" % (" ".join(cmd) if isinstance(cmd, list) else cmd, res.stdout,
+                                                 datetime.now().strftime("%H:%M:%S"), time.time() - t0))
         logf.flush()
     if res.returncode != 0:
         raise RuntimeError("%s → mã %s: %s" % (cmd[0] if isinstance(cmd, list) else cmd, res.returncode,
@@ -1422,6 +1424,103 @@ def upload(dcfg, local, remote_path, logf=None):
     env = dict(os.environ, SSHPASS=dcfg["password"])
     sh(["sshpass", "-e", "scp", "-q", "-o", "StrictHostKeyChecking=accept-new", local,
         "%s@%s:%s" % (dcfg["user"], dcfg["host"], remote_path)], logf=logf, env=env)
+
+
+def server_layers(dcfg, image, same_repo=6):
+    """diffID các layer server đã có (chỉ đọc): của `image` + `same_repo` bản mới nhất cùng repository (image đang
+    chạy có thể do người khác build từ base khác — 07/12: bản 2.15.5 chỉ chung 309/1564 MB, bản 2.15.0 của mình chung
+    gần hết). Server dùng containerd image store: blob theo digest nên layer của image nào cũng dùng được; store kiểu
+    cũ không nạp được thì docker load lỗi → ship_image gửi cả image. Rỗng khi không đọc được."""
+    if not image:
+        return []
+    repo = image.rsplit(":", 1)[0] if ":" in image.rsplit("/", 1)[-1] else image
+    cmd = ("for i in %s $(docker images --format '{{.Repository}}:{{.Tag}}' %s | head -%d); do "
+           "docker image inspect \"$i\" -f '{{range .RootFS.Layers}}{{println .}}{{end}}' 2>/dev/null; done"
+           % (q(image), q(repo), same_repo))
+    try:
+        out = remote(dcfg, cmd, timeout=120)
+    except (RuntimeError, subprocess.TimeoutExpired):
+        return []
+    return sorted({x.strip().split(":")[-1] for x in out.split() if x.strip().startswith("sha256:")})
+
+
+def _stream_delta(dcfg, image, tar, drop, logf):
+    """docker save <image> (hoặc file tar) → bỏ các layer server đã có → ssh … docker load (không ghi file tạm ở
+    hai đầu). Layer trong docker save là blobs/sha256/<diffID> chưa nén nên so được với diffID trên server.
+    → (MB đã gửi, MB bỏ qua, output docker load)."""
+    import tarfile
+    env = dict(os.environ, SSHPASS=dcfg["password"])
+    ssh = subprocess.Popen(["sshpass", "-e", "ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=20",
+                            "%s@%s" % (dcfg["user"], dcfg["host"]), "docker load"],
+                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    save = subprocess.Popen(["docker", "save", image], stdout=subprocess.PIPE, stderr=subprocess.PIPE) if image else None
+    fobj = save.stdout if save else open(tar, "rb")
+    sent = skipped = 0
+    try:
+        src = tarfile.open(fileobj=fobj, mode="r|")
+        dst = tarfile.open(fileobj=ssh.stdin, mode="w|", format=tarfile.PAX_FORMAT)
+        for m in src:
+            if m.isfile() and m.name.startswith("blobs/sha256/") and m.name.rsplit("/", 1)[-1] in drop:
+                skipped += m.size
+                continue
+            dst.addfile(m, src.extractfile(m) if m.isfile() else None)
+            sent += m.size if m.isfile() else 0
+        dst.close()
+        ssh.stdin.close()
+        out = ssh.stdout.read().decode("utf-8", "replace")  # docker load in vài dòng → đọc hết rồi chờ
+        ssh.wait(timeout=1800)
+    except BaseException:
+        ssh.kill()
+        if save:
+            save.kill()
+        raise
+    finally:
+        if not save:
+            fobj.close()
+    if save and save.wait(timeout=120):
+        raise RuntimeError("docker save lỗi: %s" % save.stderr.read().decode("utf-8", "replace")[-300:])
+    if logf:
+        logf.write("\n$ docker save %s | (bỏ layer server đã có) | ssh docker load\n%s" % (image or tar, out))
+        logf.flush()
+    if ssh.returncode or "Loaded image" not in out:
+        raise RuntimeError("docker load trên server lỗi (mã %s): %s" % (ssh.returncode, out.strip()[-300:]))
+    return sent / 1e6, skipped / 1e6, out
+
+
+def ship_image(dcfg, logf, label, image=None, tar=None, base=None, tmp_dir=None):
+    """
+    Đưa image lên server. Có image cũ trên server (base, thường là image đang ghi trong compose) → chỉ gửi các layer
+    server chưa có, stream thẳng vào docker load (BE 1,5 GB: mỗi bản chỉ khác vài layer; scp cả file + docker load
+    cả 1,5 GB mất ~7 phút). Không có base / lỗi → cách cũ: docker save ra file, scp, docker load.
+    """
+    t0 = time.time()
+    drop = set(server_layers(dcfg, base)) if base and dcfg.get("ship_delta", True) else set()
+    if drop:
+        try:
+            sent, skipped, _ = _stream_delta(dcfg, image, tar, drop, logf)
+            msg = "%s: gửi %.0f MB layer mới, bỏ %.0f MB server đã có (từ %s và các bản cùng repo) — %ds" % (
+                label, sent, skipped, base, time.time() - t0)
+            log(msg)
+            if logf:
+                logf.write("# %s\n" % msg)
+                logf.flush()
+            return
+        except Exception as ex:  # noqa: BLE001 — gửi phần thay đổi lỗi thì gửi cả image như cũ
+            log("%s: gửi phần thay đổi lỗi (%s) → gửi cả image" % (label, str(ex)[:200]))
+            qa_issues.record("ship_delta", str(ex)[:300], path=getattr(logf, "name", None))
+    name = image.split("/")[-1].split(":")[0] if image else os.path.basename(tar).split(".tar")[0]
+    remote_tar = "images/%s.tar" % name  # tương đối với dcfg["base"] (base có ~ — không được quote)
+    tmp = None
+    if image and not tar:
+        tmp = tar = os.path.join(tmp_dir or envconf.autofix_root(), "%s.tar" % name)
+        sh(["docker", "save", "-o", tar, image], logf=logf)
+    try:
+        upload(dcfg, tar, "%s/%s" % (dcfg["base"], remote_tar), logf)
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+    remote(dcfg, "cd %s && docker load -i %s" % (dcfg["base"], q(remote_tar)), logf)
+    log("%s: gửi cả image (%ds)" % (label, time.time() - t0))
 
 
 def compose_image_cmd(dcfg, service):
@@ -1661,8 +1760,7 @@ def deploy_fe(acfg, dcfg, root, logf, changes=None, pin_version=None, old_image=
             af.run(["git", "add", "-A", "build_dev/version-tags.json", "releases"], cwd=work)
             af.run(["git", "commit", "-q", "-m", "update version %s" % version], cwd=work)
             af.push(work, dev)
-        upload(dcfg, tar, "%s/images/%s.tar" % (dcfg["base"], dcfg["fe_image"]), logf)
-        remote(dcfg, "cd %s && docker load -i images/%s.tar" % (dcfg["base"], dcfg["fe_image"]), logf)
+        ship_image(dcfg, logf, "FE", tar=tar, base=old_image or compose_image(dcfg, dcfg["fe_service"]))
         _use_fe_image(dcfg, version, logf, changes, old_image)
         return version
     finally:
@@ -1702,11 +1800,8 @@ def recover_fe(acfg, dcfg, root, logf, drift, changes=None):
         log("FE: image %s đã có trên server — chỉ rollout lại FE (không build, không commit)" % image)
     elif local_image_exists(image):
         log("FE: image %s chưa có trên server, có ở máy này — docker save + scp + docker load (không build lại)" % image)
-        tar = os.path.join(root, "%s.tar" % dcfg["fe_image"])
-        sh(["docker", "save", "-o", tar, image], logf=logf)
-        upload(dcfg, tar, "%s/images/%s.tar" % (dcfg["base"], dcfg["fe_image"]), logf)
-        os.remove(tar)
-        remote(dcfg, "cd %s && docker load -i images/%s.tar" % (dcfg["base"], dcfg["fe_image"]), logf)
+        ship_image(dcfg, logf, "FE", image=image, base=old_image or compose_image(dcfg, dcfg["fe_service"]),
+                   tmp_dir=root)
     else:
         log("FE: không còn image %s (server lẫn máy này) — build lại đúng bản %s" % (image, version))
         return deploy_fe(acfg, dcfg, root, logf, changes, pin_version=version, old_image=old_image)
@@ -1814,11 +1909,7 @@ def deploy_be(acfg, dcfg, root, logf, changes=None):
         cmd, env = be_build_cmd(module, image, tag, release,
                                 af.run(["git", "rev-parse", "--short", "HEAD"], cwd=work).strip())
         sh(cmd, cwd=module, logf=logf, timeout=5400, env=env)
-        tar = os.path.join(root, "%s.tar" % dcfg["be_image"])
-        sh(["docker", "save", "-o", tar, image], logf=logf)
-        upload(dcfg, tar, "%s/images/%s.tar" % (dcfg["base"], dcfg["be_image"]), logf)
-        os.remove(tar)
-        remote(dcfg, "cd %s && docker load -i images/%s.tar" % (dcfg["base"], dcfg["be_image"]), logf)
+        ship_image(dcfg, logf, "BE", image=image, base=compose_image(dcfg, dcfg["be_service"]), tmp_dir=root)
         # Migration Liquibase trong bản này (so với nhánh release trước khi merge): có thay đổi phá cấu trúc thì
         # bluegreen chạy song song bản cũ với schema mới là rủi ro → rollout() quyết định theo bg_be_destructive.
         db_dir = os.path.join(acfg["be_subdir"], "src", "main", "resources", "db")
